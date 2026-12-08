@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -51,7 +54,7 @@ func openMemDirCLI(o cliOpts) (*memDir, *Store, string, error) {
 	}
 	d, err := openMemDir(root)
 	if errors.Is(err, errNoMemDir) {
-		return nil, nil, "", fmt.Errorf("%s is not a memory directory; run \"memstate init\"", root)
+		return nil, nil, "", fmt.Errorf("%w at %s; run \"memstate init\"", errNoMemDir, root)
 	}
 	if err != nil {
 		return nil, nil, "", err
@@ -69,9 +72,10 @@ func openMemDirCLI(o cliOpts) (*memDir, *Store, string, error) {
 func cliInit(args []string) int {
 	flags, o := newVerbFlags("init")
 	byHost := flags.Bool("by-host", false, "put the files of each machine below a directory with its host name")
+	hooks := flags.Bool("hooks", false, "add git hooks to this clone: save before a commit, load after a merge, a checkout and a rebase")
 	pos, err := parseInterspersed(flags, args)
 	if err != nil || len(pos) != 0 {
-		return cliUsage("init [--by-host] [--project ID]")
+		return cliUsage("init [--by-host] [--hooks] [--project ID]")
 	}
 	project, root, err := memDirTarget(*o)
 	if err != nil {
@@ -109,10 +113,10 @@ func cliInit(args []string) int {
 	defer store.Close()
 	// Load first: a file that is newer than the store must win before the
 	// save compares the two.
-	if code := runLoad(d, store, project, false); code != 0 {
+	if code := runLoad(d, store, project, memRun{}); code != 0 {
 		return code
 	}
-	if code := runSave(d, store, project, false); code != 0 {
+	if code := runSave(d, store, project, memRun{}); code != 0 {
 		return code
 	}
 	layout := "one directory for all machines"
@@ -122,6 +126,9 @@ func cliInit(args []string) int {
 	fmt.Fprintf(cliOut, "\nmemory directory: %s (%s)\n", root, layout)
 	fmt.Fprintf(cliOut, "It holds the text of each memory of the project %s.\n", project)
 	fmt.Fprintf(cliOut, "Commit %s/ to share the memories through git, or add it to .gitignore to keep them on this machine.\n", memDirName)
+	if *hooks {
+		return initGitHooks(filepath.Dir(root), *o)
+	}
 	return 0
 }
 
@@ -129,38 +136,109 @@ func cliInit(args []string) int {
 func cliSave(args []string) int {
 	flags, o := newVerbFlags("save")
 	force := flags.Bool("force", false, "write the state of the store over a file that is newer")
+	gitHook := flags.Bool("git-hook", false, "run as a git hook: stage the directory, print only changes, never fail")
 	pos, err := parseInterspersed(flags, args)
-	if err != nil || len(pos) != 0 {
+	// git gives a hook command the arguments of the event after its own.
+	if err != nil || (len(pos) != 0 && !*gitHook) {
 		return cliUsage("save [--force] [--project ID]")
 	}
 	d, store, project, err := openMemDirCLI(*o)
 	if err != nil {
+		if *gitHook {
+			return hookError(err)
+		}
 		return cliFail("%v", err)
 	}
 	defer store.Close()
-	return runSave(d, store, project, *force)
+	code := runSave(d, store, project, memRun{force: *force, hook: *gitHook})
+	if !*gitHook {
+		return code
+	}
+	if code == 0 {
+		if err := stageMemDir(d.root); err != nil {
+			return hookError(err)
+		}
+	}
+	return 0
 }
 
 // cliLoad merges the memory directory into the store.
 func cliLoad(args []string) int {
 	flags, o := newVerbFlags("load")
 	force := flags.Bool("force", false, "take each file, also when the store is newer")
+	gitHook := flags.Bool("git-hook", false, "run as a git hook: make no project, print only changes, never fail")
 	pos, err := parseInterspersed(flags, args)
-	if err != nil || len(pos) != 0 {
+	// git gives a hook command the arguments of the event after its own.
+	if err != nil || (len(pos) != 0 && !*gitHook) {
 		return cliUsage("load [--force] [--project ID]")
 	}
 	d, store, project, err := openMemDirCLI(*o)
 	if err != nil {
+		if *gitHook {
+			return hookError(err)
+		}
 		return cliFail("%v", err)
 	}
 	defer store.Close()
-	return runLoad(d, store, project, *force)
+	if !*gitHook {
+		return runLoad(d, store, project, memRun{force: *force})
+	}
+	// A hook must not make a project. "git worktree add" runs the
+	// post-checkout hook in a directory with another name, and a load there
+	// would make a project of that name with a copy of each memory.
+	projects, err := store.ListProjects()
+	if err != nil {
+		return hookError(err)
+	}
+	if !slices.ContainsFunc(projects, func(p *Project) bool { return p.ID == project }) {
+		files, err := readMemDir(d.root)
+		if err != nil {
+			return hookError(err)
+		}
+		// A new repository has no memory on each side: nothing to say.
+		if len(files) == 0 {
+			return 0
+		}
+		return hookError(fmt.Errorf("the store has no project %s, so the git hook loaded nothing. "+
+			"To make the project from %s/, run \"memstate load\". "+
+			"When the memories belong to a project with another name, run \"memstate init --hooks --project ID\"",
+			project, memDirName))
+	}
+	runLoad(d, store, project, memRun{force: *force, hook: true})
+	return 0
 }
 
-func runLoad(d *memDir, store *Store, project string, force bool) int {
-	st, err := d.load(store, project, force)
-	if st != nil {
-		fmt.Fprint(cliOut, "load ")
+// memRun holds how a save or a load runs.
+type memRun struct {
+	force bool
+	// hook is the run of a git hook. It prints only when something changed
+	// or needs a decision, and each line starts with the program name,
+	// because the lines are in the output of a git command.
+	hook bool
+}
+
+func (r memRun) prefix() string {
+	if r.hook {
+		return "memstate "
+	}
+	return ""
+}
+
+// hookError ends a verb that runs as a git hook. A hook must not stop a
+// commit, a merge or a checkout, so the exit code is 0 and the error goes
+// to stderr. A branch from before "memstate init" has no memory directory:
+// that is not an error.
+func hookError(err error) int {
+	if !errors.Is(err, errNoMemDir) {
+		fmt.Fprintf(cliErr, "memstate: %v\n", err)
+	}
+	return 0
+}
+
+func runLoad(d *memDir, store *Store, project string, run memRun) int {
+	st, err := d.load(store, project, run.force)
+	if st != nil && (!run.hook || st.Restored+st.Updated+st.Deleted+len(st.Renamed)+len(st.Relabeled)+len(st.SkippedPurged) > 0) {
+		fmt.Fprint(cliOut, run.prefix()+"load ")
 		printMergeStats(cliOut, *st)
 	}
 	if err != nil {
@@ -174,9 +252,10 @@ func runLoad(d *memDir, store *Store, project string, force bool) int {
 	return 0
 }
 
-func runSave(d *memDir, store *Store, project string, force bool) int {
-	st, err := d.save(store, project, force)
-	if st != nil {
+func runSave(d *memDir, store *Store, project string, run memRun) int {
+	st, err := d.save(store, project, run.force)
+	if st != nil && (!run.hook || st.changes()+len(st.FileNewer)+len(st.SameTime)+len(st.NotInStore)+len(st.PurgedKept) > 0) {
+		fmt.Fprint(cliOut, run.prefix())
 		printSaveStats(cliOut, project, st)
 	}
 	if err != nil {
@@ -215,4 +294,143 @@ func printNames(w io.Writer, label string, names []string) {
 		line += fmt.Sprintf(", and %d more", rest)
 	}
 	fmt.Fprintf(w, "  %s: %s\n", label, line)
+}
+
+// ---------- git hooks ----------
+
+// The hooks are entries in the local git config of the clone
+// (hook.<name>.command and hook.<name>.event). No hook file is written, so
+// a hook manager and a global core.hooksPath stay as they are, and the
+// hooks of another tool still run.
+const (
+	hookSaveName = "memstate-save"
+	hookLoadName = "memstate-load"
+)
+
+// hookLoadEvents are the events after which the files of the work tree can
+// differ from the store: a merge, a branch change, and a rebase (which ends
+// with post-rewrite).
+var hookLoadEvents = []string{"post-merge", "post-checkout", "post-rewrite"}
+
+// hookExecutable gives the path of this program for the hook commands.
+// Tests replace it.
+var hookExecutable = os.Executable
+
+// gitHookNames gives the names of the hooks that git runs for an event. An
+// error means that this git has no config hooks. Tests replace it.
+var gitHookNames = func(repo, event string) ([]string, error) {
+	out, err := exec.Command("git", "-C", repo, "hook", "list", event).Output()
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(string(out)), nil
+}
+
+func gitConfigLocal(repo string, args ...string) error {
+	args = append([]string{"-C", repo, "config", "--local"}, args...)
+	if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("git config %s: %v: %s", strings.Join(args[4:], " "), err, bytes.TrimSpace(out))
+	}
+	return nil
+}
+
+// shellQuote quotes s as one word for the shell that git starts a hook
+// command with.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// hookCommand gives the command of a hook: this program, the verb in hook
+// mode, and the project and the store that the user named for init, so
+// that the hooks work on what init worked on.
+func hookCommand(exe, verb string, o cliOpts) (string, error) {
+	parts := []string{shellQuote(exe), verb, "--git-hook"}
+	if o.project != "" {
+		parts = append(parts, "--project", shellQuote(o.project))
+	}
+	if o.db != "" {
+		db, err := filepath.Abs(expandHome(o.db))
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, "--db", shellQuote(db))
+	}
+	return strings.Join(parts, " "), nil
+}
+
+// initGitHooks adds the two hooks to the local config of the clone and
+// reports them. On a git that does not run config hooks it removes the
+// entries again and prints the commands, so that the user can call them
+// from a hook of their own.
+func initGitHooks(repo string, o cliOpts) int {
+	exe, err := hookExecutable()
+	if err != nil {
+		return cliFail("%v", err)
+	}
+	saveCmd, err := hookCommand(exe, "save", o)
+	if err != nil {
+		return cliFail("%v", err)
+	}
+	loadCmd, err := hookCommand(exe, "load", o)
+	if err != nil {
+		return cliFail("%v", err)
+	}
+	set := func(name, command string, events []string) error {
+		if err := gitConfigLocal(repo, "hook."+name+".command", command); err != nil {
+			return err
+		}
+		for i, event := range events {
+			// The first event replaces the list, so that a second init
+			// leaves one entry for each event.
+			mode := "--add"
+			if i == 0 {
+				mode = "--replace-all"
+			}
+			if err := gitConfigLocal(repo, mode, "hook."+name+".event", event); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := set(hookSaveName, saveCmd, []string{"pre-commit"}); err != nil {
+		return cliFail("%v", err)
+	}
+	if err := set(hookLoadName, loadCmd, hookLoadEvents); err != nil {
+		return cliFail("%v", err)
+	}
+	if names, err := gitHookNames(repo, "pre-commit"); err != nil || !slices.Contains(names, hookSaveName) {
+		_ = gitConfigLocal(repo, "--remove-section", "hook."+hookSaveName)
+		_ = gitConfigLocal(repo, "--remove-section", "hook."+hookLoadName)
+		fmt.Fprintf(cliErr, "memstate: this git does not run hooks from its config, so no hook was added.\n"+
+			"To get the same result, call these commands from hooks of your own:\n"+
+			"  pre-commit:                              %s\n"+
+			"  %s:  %s\n", saveCmd, strings.Join(hookLoadEvents, ", "), loadCmd)
+		return 1
+	}
+	fmt.Fprintf(cliOut, "\ngit hooks of this clone (local git config, no hook file):\n"+
+		"  pre-commit:                              memstate save, then git add %s/ (not when git ignores it)\n"+
+		"  %s:  memstate load\n"+
+		"To remove them: git config --local --remove-section hook.%s; git config --local --remove-section hook.%s\n",
+		memDirName, strings.Join(hookLoadEvents, ", "), hookSaveName, hookLoadName)
+	return 0
+}
+
+// stageMemDir adds the memory directory to the index of the commit that
+// runs the hook. It does nothing when git ignores the directory: the user
+// then keeps the memories on this machine.
+func stageMemDir(root string) error {
+	repo := filepath.Dir(root)
+	err := exec.Command("git", "-C", repo, "check-ignore", "-q", memDirName).Run()
+	if err == nil {
+		return nil
+	}
+	// Exit code 1 says "not ignored". Each other result is a failure.
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		return fmt.Errorf("git check-ignore: %w", err)
+	}
+	if out, err := exec.Command("git", "-C", repo, "add", "-A", "--", memDirName).CombinedOutput(); err != nil {
+		return fmt.Errorf("git add %s: %v: %s", memDirName, err, bytes.TrimSpace(out))
+	}
+	return nil
 }

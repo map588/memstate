@@ -283,8 +283,6 @@ func mustLoad(t fataler, d *memDir, s *Store, force bool) *MergeStats {
 	return st
 }
 
-func (st *SaveStats) wrote() int { return st.Added + st.Updated + st.Deleted + len(st.Removed) }
-
 func openRunStore(t fataler, path string) *Store {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("directory: %v", err)
@@ -330,7 +328,7 @@ func TestSaveLoadRoundTripProperty(t *testing.T) {
 		want := liveState(rt, a, "p")
 
 		st := mustSave(rt, d, a, false)
-		if st.Added != len(want) || st.wrote() != len(want) {
+		if st.Added != len(want) || st.changes() != len(want) {
 			rt.Fatalf("first save: %+v, want %d added", st, len(want))
 		}
 		mustLoad(rt, d, b, false)
@@ -340,7 +338,7 @@ func TestSaveLoadRoundTripProperty(t *testing.T) {
 
 		files := dirSnapshot(rt, d.root)
 		for _, s := range []*Store{a, b} {
-			if st := mustSave(rt, d, s, false); st.wrote() != 0 || st.Unchanged != len(want) {
+			if st := mustSave(rt, d, s, false); st.changes() != 0 || st.Unchanged != len(want) {
 				rt.Fatalf("a second save wrote: %+v", st)
 			}
 			if st := mustLoad(rt, d, s, false); st.Restored+st.Updated+st.Deleted != 0 {
@@ -468,7 +466,7 @@ func TestTwoMachinesNewestWinsProperty(t *testing.T) {
 			if st := mustLoad(rt, dirs[machine], stores[machine], false); st.Restored+st.Updated+st.Deleted != 0 {
 				rt.Fatalf("%s: a load after the last round changed the store: %+v", hosts[machine], st)
 			}
-			if st := save(machine); st.wrote() != 0 || len(st.FileNewer)+len(st.SameTime)+len(st.NotInStore) != 0 {
+			if st := save(machine); st.changes() != 0 || len(st.FileNewer)+len(st.SameTime)+len(st.NotInStore) != 0 {
 				rt.Fatalf("%s: a save after the last round is not clean: %+v", hosts[machine], st)
 			}
 		}
@@ -614,7 +612,7 @@ func TestSameTimeAndOtherContentNeedsForce(t *testing.T) {
 	writeAt(t, a, "p", "todo.k", "from a", WriteMeta{}, false, 100)
 	writeAt(t, b, "p", "todo.k", "from b", WriteMeta{}, false, 100)
 	mustSave(t, d, b, false)
-	if st := mustSave(t, d, a, false); !slices.Equal(st.SameTime, []string{"todo.k"}) || st.wrote() != 0 {
+	if st := mustSave(t, d, a, false); !slices.Equal(st.SameTime, []string{"todo.k"}) || st.changes() != 0 {
 		t.Fatalf("save: %+v", st)
 	}
 	if st := mustLoad(t, d, a, false); st.SkippedOlder != 1 {
@@ -630,7 +628,7 @@ func TestSameTimeAndOtherContentNeedsForce(t *testing.T) {
 	if m, _ := b.GetLatest("p", "todo.k"); m.Content != "from a" || m.CreatedAt != 101 {
 		t.Fatalf("the second store: %+v", m)
 	}
-	if st := mustSave(t, d, a, false); st.wrote() != 0 || st.Unchanged != 1 {
+	if st := mustSave(t, d, a, false); st.changes() != 0 || st.Unchanged != 1 {
 		t.Fatalf("a save after the forced save: %+v", st)
 	}
 }
@@ -644,7 +642,7 @@ func TestSaveListsWhatItDidNotWrite(t *testing.T) {
 	mustSave(t, d, b, false)
 	files := dirSnapshot(t, d.root)
 	st := mustSave(t, d, a, false)
-	if !slices.Equal(st.FileNewer, []string{"todo.k"}) || !slices.Equal(st.NotInStore, []string{"todo.only_b"}) || st.wrote() != 0 {
+	if !slices.Equal(st.FileNewer, []string{"todo.k"}) || !slices.Equal(st.NotInStore, []string{"todo.only_b"}) || st.changes() != 0 {
 		t.Fatalf("save: %+v", st)
 	}
 	if after := dirSnapshot(t, d.root); !reflect.DeepEqual(after, files) {

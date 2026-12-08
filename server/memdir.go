@@ -501,6 +501,11 @@ type SaveStats struct {
 	PurgedKept []string
 }
 
+// changes gives the number of files that the save wrote or removed.
+func (st *SaveStats) changes() int {
+	return st.Added + st.Updated + st.Deleted + len(st.Removed)
+}
+
 // save writes the current memories of a project to the memory directory.
 //
 // The newest version wins, as in Merge: save writes a file only when the

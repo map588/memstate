@@ -887,6 +887,7 @@ repository and let git carry it:
 
 ```bash
 memstate init            # make .memstate/ in this repository, then load and save
+memstate init --hooks    # the same, and git saves and loads from then on
 memstate save            # store -> files
 memstate load            # files -> store
 ```
@@ -949,6 +950,39 @@ the newest one counts, and each machine removes its older file at its next
 save. The marker file holds the option, so each machine follows it. The
 option is set when the directory is made.
 
+`memstate init --hooks` lets git move the memories. It adds two hooks to
+the local git config of this clone:
+
+| Hook | Git event | What it does |
+|---|---|---|
+| `memstate-save` | `pre-commit` | `memstate save`, then `git add .memstate`, so that the commit holds the memories of that moment. It does not stage a directory that git ignores. |
+| `memstate-load` | `post-merge`, `post-checkout`, `post-rewrite` | `memstate load`, after a pull, a merge, a branch change and a rebase. |
+
+```bash
+git config --local --get-regexp '^hook\.memstate'        # show the hooks
+git config --local --remove-section hook.memstate-save   # remove them
+git config --local --remove-section hook.memstate-load
+```
+
+- `init` writes no hook file. A hook manager, a global `core.hooksPath` and
+  the hooks of other tools stay as they are, and git runs them as before.
+- Git does not copy the config of a clone, so run `memstate init --hooks`
+  one time in each clone. Without `--hooks`, nothing runs by itself.
+- The hooks need a git that runs hooks from its config (`git hook list`;
+  tested with git 2.56). On an older git, `init --hooks` adds nothing and
+  prints the two commands, which you can call from hooks of your own.
+- A hook never stops git. When it cannot do its work, it prints the reason
+  and git continues. It prints nothing when no memory changed.
+- A hook does not make a project. In a work tree or a clone with another
+  directory name, give the project to init
+  (`memstate init --hooks --project ID`), and the hooks use it. The hooks
+  keep a `--db` in the same way.
+- After a load that brought memories in, the hook makes their vectors. A
+  pull with many new memories thus takes longer on a machine with an
+  embedding server.
+- `git reset --hard` and `git stash pop` run no hook. Run `memstate load`
+  after them when they changed `.memstate/`.
+
 Limits:
 
 - Without `--by-host`, two machines that change one memory give a normal
@@ -963,6 +997,10 @@ Limits:
 - A file with `deleted: true` stays in the directory. A purge
   (`memstate ui`, `X`) removes the file of this machine at the next save,
   but git history keeps the text.
+- With the hooks, `git commit <path>` puts a new memory file into the
+  commit, but git does not put it into the index. `git status` then shows
+  the file as deleted and as untracked. The next commit that runs the hook
+  corrects the index, and `git add .memstate` does too.
 - A machine whose daemon runs on another machine (`MEMSTATE_ADDR`) has no
   local store, so the three verbs do nothing useful there.
 - `load` puts the text of a repository into your store, and the recall hook

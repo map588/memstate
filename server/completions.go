@@ -197,6 +197,7 @@ _memstate() {
         init)
           _arguments \
             '--by-host[each machine writes below a directory with its host name]' \
+            '--hooks[git saves before a commit and loads after a merge, a checkout and a rebase]' \
             '--project=[a project other than the one of this repository]:project:_memstate_projects' \
             '--db=[SQLite file]:SQLite file:_files' && ret=0 ;;
         save)

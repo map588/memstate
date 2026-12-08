@@ -26,6 +26,23 @@ func useMemRepo(t *testing.T, name string) *memRepo {
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The git commands of the test and of the verbs must not read the
+	// config of the developer: a global core.hooksPath or an ignore file
+	// changes them.
+	empty := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", empty)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	// A test that runs below a git hook gets the variables of that hook,
+	// and git would then work on the repository of the developer.
+	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"} {
+		t.Setenv(name, "") // the test then restores the value
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
@@ -43,6 +60,16 @@ func useMemRepo(t *testing.T, name string) *memRepo {
 	backfillAfterMerge = func(*Store) { r.backfills++ }
 	t.Cleanup(func() { memDirHost, backfillAfterMerge = prevHost, prevBackfill })
 	return r
+}
+
+// gitOut runs git in the repository of r and gives its output.
+func (r *memRepo) gitOut(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", filepath.Dir(r.root)}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // seedMemory writes one memory into the store file at db.
@@ -225,5 +252,209 @@ func TestLoadVerbNamesABadFile(t *testing.T) {
 		if code != 1 || !strings.Contains(errText, "notes/a.md") {
 			t.Errorf("%s: exit %d, %q", verb, code, errText)
 		}
+	}
+}
+
+func TestInitHooksWritesTheGitConfig(t *testing.T) {
+	r := useMemRepo(t, "hooks-repo")
+	seedMemory(t, r.db, "hooks_repo", "notes.a", "text")
+	prev := hookExecutable
+	hookExecutable = func() (string, error) { return "/opt/it's here/memstated", nil }
+	t.Cleanup(func() { hookExecutable = prev })
+	hookFiles := func() []string {
+		entries, err := os.ReadDir(filepath.Join(filepath.Dir(r.root), ".git", "hooks"))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+	before := hookFiles()
+
+	code, out, errText := runCLIErr(t, "init", "--hooks")
+	if code == 1 && strings.Contains(errText, "does not run hooks from its config") {
+		t.Skip("this git has no config hooks")
+	}
+	if code != 0 || !strings.Contains(out, "pre-commit") {
+		t.Fatalf("init --hooks: exit %d\n%s\n%s", code, out, errText)
+	}
+	check := func(project string) {
+		t.Helper()
+		suffix := ""
+		if project != "" {
+			suffix = " --project '" + project + "'"
+		}
+		const exe = `'/opt/it'\''s here/memstated'`
+		for key, want := range map[string]string{
+			"hook.memstate-save.event":   "pre-commit",
+			"hook.memstate-save.command": exe + " save --git-hook" + suffix,
+			"hook.memstate-load.event":   "post-merge\npost-checkout\npost-rewrite",
+			"hook.memstate-load.command": exe + " load --git-hook" + suffix,
+		} {
+			if got := r.gitOut(t, "config", "--local", "--get-all", key); got != want {
+				t.Errorf("%s:\n got %q\nwant %q", key, got, want)
+			}
+		}
+	}
+	check("")
+	// git runs the two hooks for their events.
+	if got := r.gitOut(t, "hook", "list", "post-checkout"); !strings.Contains(got, hookLoadName) {
+		t.Fatalf("git hook list post-checkout: %q", got)
+	}
+	// A second init leaves one entry for each event, and a project that
+	// the user names goes into the commands.
+	if code, _ := runCLI(t, "init", "--hooks", "--project", "other_name"); code != 0 {
+		t.Fatalf("second init --hooks: exit %d", code)
+	}
+	check("other_name")
+	// No hook file: a hook of another tool, or a hook manager, stays as it is.
+	if after := hookFiles(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("init --hooks changed the hook files: %v, was %v", after, before)
+	}
+}
+
+func TestInitHooksOnAGitWithoutConfigHooks(t *testing.T) {
+	r := useMemRepo(t, "old-git-repo")
+	prev := gitHookNames
+	gitHookNames = func(string, string) ([]string, error) { return nil, os.ErrNotExist }
+	t.Cleanup(func() { gitHookNames = prev })
+	code, _, errText := runCLIErr(t, "init", "--hooks")
+	if code != 1 || !strings.Contains(errText, "save --git-hook") || !strings.Contains(errText, "load --git-hook") {
+		t.Fatalf("init --hooks: exit %d, %q", code, errText)
+	}
+	out, err := exec.Command("git", "-C", filepath.Dir(r.root), "config", "--local", "--get-regexp", `^hook\.`).CombinedOutput()
+	if err == nil || len(out) != 0 {
+		t.Fatalf("the config must hold no hook entry: %s", out)
+	}
+	// The directory itself is made: only the hooks are missing.
+	if _, err := readMemDirConfig(r.root); err != nil {
+		t.Fatalf("the memory directory: %v", err)
+	}
+}
+
+func TestSaveGitHookStagesTheDirectory(t *testing.T) {
+	r := useMemRepo(t, "stage-repo")
+	seedMemory(t, r.db, "stage_repo", "notes.a", "text")
+	if code, _ := runCLI(t, "init"); code != 0 {
+		t.Fatalf("init: exit %d", code)
+	}
+	if staged := r.gitOut(t, "diff", "--cached", "--name-only"); staged != "" {
+		t.Fatalf("init and save must not stage: %q", staged)
+	}
+	code, out, errText := runCLIErr(t, "save", "--git-hook")
+	if code != 0 || out != "" || errText != "" {
+		t.Fatalf("save --git-hook with no change must print nothing: exit %d, %q, %q", code, out, errText)
+	}
+	want := ".memstate/.gitattributes\n.memstate/memstate.json\n.memstate/notes/a.md"
+	if staged := r.gitOut(t, "diff", "--cached", "--name-only"); staged != want {
+		t.Fatalf("staged:\n%s\nwant:\n%s", staged, want)
+	}
+	seedMemory(t, r.db, "stage_repo", "notes.b", "more")
+	code, out, _ = runCLIErr(t, "save", "--git-hook")
+	if code != 0 || !strings.Contains(out, "memstate save stage_repo: 1 added") {
+		t.Fatalf("save --git-hook with a change: exit %d, %q", code, out)
+	}
+	if staged := r.gitOut(t, "diff", "--cached", "--name-only"); !strings.Contains(staged, ".memstate/notes/b.md") {
+		t.Fatalf("the new file is not staged: %q", staged)
+	}
+
+	// A directory that git ignores stays on this machine.
+	ignored := useMemRepo(t, "ignore-repo")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(ignored.root), ".gitignore"), []byte(".memstate/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seedMemory(t, ignored.db, "ignore_repo", "notes.a", "text")
+	if code, _ := runCLI(t, "init"); code != 0 {
+		t.Fatalf("init: exit %d", code)
+	}
+	code, _, errText = runCLIErr(t, "save", "--git-hook")
+	if code != 0 || errText != "" {
+		t.Fatalf("save --git-hook in an ignored directory: exit %d, %q", code, errText)
+	}
+	if staged := ignored.gitOut(t, "diff", "--cached", "--name-only"); staged != "" {
+		t.Fatalf("an ignored directory was staged: %q", staged)
+	}
+}
+
+// A hook must not stop a commit, a merge or a checkout, and it must not
+// make a project.
+func TestGitHookModeNeverStopsGit(t *testing.T) {
+	r := useMemRepo(t, "quiet-repo")
+	// A branch from before "memstate init" has no memory directory.
+	for _, verb := range []string{"save", "load"} {
+		code, out, errText := runCLIErr(t, verb, "--git-hook", "abc", "def", "1")
+		if code != 0 || out != "" || errText != "" {
+			t.Errorf("%s --git-hook with no memory directory: exit %d, %q, %q", verb, code, out, errText)
+		}
+	}
+	seedMemory(t, r.db, "quiet_repo", "notes.a", "text")
+	if code, _ := runCLI(t, "init"); code != 0 {
+		t.Fatalf("init: exit %d", code)
+	}
+	// git gives the arguments of the event to the command.
+	code, out, errText := runCLIErr(t, "load", "--git-hook", "abc", "def", "1")
+	if code != 0 || out != "" || errText != "" {
+		t.Fatalf("load --git-hook with no change: exit %d, %q, %q", code, out, errText)
+	}
+
+	// A store that does not hold the project: "git worktree add" in a
+	// directory with another name.
+	other := filepath.Join(t.TempDir(), "other.db")
+	t.Setenv("MEMSTATE_DB", other)
+	code, _, errText = runCLIErr(t, "load", "--git-hook")
+	if code != 0 || !strings.Contains(errText, "has no project quiet_repo") {
+		t.Fatalf("load --git-hook into a store with no project: exit %d, %q", code, errText)
+	}
+	s, err := OpenStore(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects, err := s.ListProjects()
+	s.Close()
+	if err != nil || len(projects) != 0 {
+		t.Fatalf("the hook made a project: %+v err=%v", projects, err)
+	}
+	if r.backfills != 0 {
+		t.Fatalf("the hook ran the backfill %d times", r.backfills)
+	}
+	t.Setenv("MEMSTATE_DB", r.db)
+
+	// A new repository: no memory in the store and no memory file. The load
+	// has nothing to say, and the save stages the marker files.
+	fresh := useMemRepo(t, "fresh-repo")
+	if code, _ := runCLI(t, "init"); code != 0 {
+		t.Fatalf("init: exit %d", code)
+	}
+	for _, verb := range []string{"load", "save"} {
+		code, out, errText := runCLIErr(t, verb, "--git-hook")
+		if code != 0 || out != "" || errText != "" {
+			t.Errorf("%s --git-hook in a new repository: exit %d, %q, %q", verb, code, out, errText)
+		}
+	}
+	if got := liveKeypaths(t, fresh.db, "fresh_repo"); len(got) != 0 {
+		t.Fatalf("the hooks of a new repository made memories: %v", got)
+	}
+	if staged := fresh.gitOut(t, "diff", "--cached", "--name-only"); staged != ".memstate/.gitattributes\n.memstate/memstate.json" {
+		t.Fatalf("staged in a new repository: %q", staged)
+	}
+	t.Chdir(filepath.Dir(r.root))
+	t.Setenv("MEMSTATE_DB", r.db)
+
+	// A file that the verbs cannot read: the error is printed, git goes on,
+	// and the save stages nothing.
+	if err := os.WriteFile(filepath.Join(r.root, "notes", "a.md"), []byte("<<<<<<< HEAD\ntext\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"save", "load"} {
+		code, _, errText := runCLIErr(t, verb, "--git-hook")
+		if code != 0 || !strings.Contains(errText, "notes/a.md") {
+			t.Errorf("%s --git-hook with a bad file: exit %d, %q", verb, code, errText)
+		}
+	}
+	if staged := r.gitOut(t, "diff", "--cached", "--name-only"); staged != "" {
+		t.Fatalf("a failed save staged files: %q", staged)
 	}
 }

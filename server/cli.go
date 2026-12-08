@@ -151,11 +151,14 @@ init, save and load open the SQLite file directly and need no daemon.
   memstate ui                              terminal browser: projects, keypath tree,
                                            content and history, the raw SQLite tables;
                                            edits and deletes go through the daemon
-  memstate init     [--by-host]            make the memory directory .memstate/ of
+  memstate init     [--by-host] [--hooks]  make the memory directory .memstate/ of
                                            this repository: one text file for each
                                            memory, for git to carry between machines;
                                            then load and save. --by-host: each machine
-                                           writes below a directory with its host name
+                                           writes below a directory with its host name.
+                                           --hooks: git saves before a commit and loads
+                                           after a merge, a checkout and a rebase (local
+                                           git config of this clone, no hook file)
   memstate save     [--force]              write the memories of the project to
                                            .memstate/; the newest version wins
                                            (--force: the store wins)
