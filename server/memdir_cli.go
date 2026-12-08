@@ -237,9 +237,11 @@ func hookError(err error) int {
 
 func runLoad(d *memDir, store *Store, project string, run memRun) int {
 	st, err := d.load(store, project, run.force)
-	if st != nil && (!run.hook || st.Restored+st.Updated+st.Deleted+len(st.Renamed)+len(st.Relabeled)+len(st.SkippedPurged) > 0) {
+	if st != nil && (!run.hook || st.Restored+st.Updated+st.Deleted+len(st.Renamed)+len(st.Relabeled)+len(st.SkippedPurged)+len(st.SameTime) > 0) {
 		fmt.Fprint(cliOut, run.prefix()+"load ")
-		printMergeStats(cliOut, *st)
+		printMergeStats(cliOut, st.MergeStats)
+		printNames(cliOut, `not loaded, the store is newer (the next "memstate save" writes it)`, st.StoreNewer)
+		printNames(cliOut, "not loaded, the file has the same time and another content (--force on save or on load decides)", st.SameTime)
 	}
 	if err != nil {
 		return cliFail("load: %v", err)

@@ -647,34 +647,72 @@ func (d *memDir) removeOwned(group []dirFile, keep string) ([]string, error) {
 	return removed, nil
 }
 
+// LoadStats is the result of a load: the counts of the merge, and the
+// keypaths that the load did not take.
+type LoadStats struct {
+	MergeStats
+	// StoreNewer lists the keypaths where the store holds another state
+	// that is newer than the file. The next save writes that state.
+	StoreNewer []string
+	// SameTime lists the keypaths where the file and the store hold
+	// another state with one time. No side wins.
+	SameTime []string
+}
+
 // load merges the memory files into the store with Store.Merge, so the
 // rules are those of an import: a keypath that the store does not hold
 // comes in, a file that is newer than the store wins, and force makes each
 // file win. Vectors are not in the files: the caller makes them with the
 // embedder of this machine.
 //
+// A memory that is equal in the file and in the store does not go into
+// the merge, and it counts as unchanged. Merge would count it as "kept"
+// when the file is not newer, and that count is for a store that wins.
+//
 // load reads and checks each file before it changes the store. A directory
 // with no memory file changes nothing and makes no project.
-func (d *memDir) load(s *Store, project string, force bool) (*MergeStats, error) {
+func (d *memDir) load(s *Store, project string, force bool) (*LoadStats, error) {
 	files, err := readMemDir(d.root)
 	if err != nil {
 		return nil, err
 	}
-	st := &MergeStats{ProjectID: project}
+	st := &LoadStats{MergeStats: MergeStats{ProjectID: project}}
 	if len(files) == 0 {
 		return st, nil
 	}
+	current, err := latestVersions(s, project)
+	if err != nil {
+		return nil, err
+	}
 	memories := make([]ExportMemory, 0, len(files))
-	for _, group := range files {
-		memories = append(memories, bestFile(group).mem)
+	equal := 0
+	for keypath, group := range files {
+		m := bestFile(group).mem
+		cur, held := current[keypath]
+		switch {
+		case held && sameMemoryState(cur, m):
+			equal++
+			continue
+		case held && !force && cur.CreatedAt > m.CreatedAt:
+			st.StoreNewer = append(st.StoreNewer, keypath)
+		case held && !force && cur.CreatedAt == m.CreatedAt:
+			st.SameTime = append(st.SameTime, keypath)
+		}
+		memories = append(memories, m)
 	}
-	stats, err := s.Merge(&ExportData{
-		Format:        exportFormat,
-		FormatVersion: exportFormatVersion,
-		Projects:      []ProjectExport{{ProjectID: project, Memories: memories}},
-	}, "", force)
-	if len(stats) == 1 {
-		st = &stats[0]
+	slices.Sort(st.StoreNewer)
+	slices.Sort(st.SameTime)
+	if len(memories) > 0 {
+		var stats []MergeStats
+		stats, err = s.Merge(&ExportData{
+			Format:        exportFormat,
+			FormatVersion: exportFormatVersion,
+			Projects:      []ProjectExport{{ProjectID: project, Memories: memories}},
+		}, "", force)
+		if len(stats) == 1 {
+			st.MergeStats = stats[0]
+		}
 	}
+	st.Unchanged += equal
 	return st, err
 }

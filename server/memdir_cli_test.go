@@ -156,7 +156,9 @@ func TestInitSaveLoadVerbs(t *testing.T) {
 	if r.backfills != 1 {
 		t.Fatalf("backfill after a load that restored memories: %d calls", r.backfills)
 	}
-	if code, out = runCLI(t, "load"); code != 0 || !strings.Contains(out, "load demo_repo: 0 restored") || r.backfills != 1 {
+	// A memory that is equal in the file and in the store is "unchanged".
+	// It is not "kept (local newer)", which is for a store that wins.
+	if code, out = runCLI(t, "load"); code != 0 || !strings.Contains(out, "load demo_repo: 0 restored, 0 updated, 0 deleted, 3 unchanged, 0 kept (local newer)") || r.backfills != 1 {
 		t.Fatalf("second load: exit %d, %d backfills\n%s", code, r.backfills, out)
 	}
 	// --project names the project when the directory name gives another.

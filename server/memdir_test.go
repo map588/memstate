@@ -275,7 +275,7 @@ func mustSave(t fataler, d *memDir, s *Store, force bool) *SaveStats {
 	return st
 }
 
-func mustLoad(t fataler, d *memDir, s *Store, force bool) *MergeStats {
+func mustLoad(t fataler, d *memDir, s *Store, force bool) *LoadStats {
 	st, err := d.load(s, "p", force)
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -341,8 +341,8 @@ func TestSaveLoadRoundTripProperty(t *testing.T) {
 			if st := mustSave(rt, d, s, false); st.changes() != 0 || st.Unchanged != len(want) {
 				rt.Fatalf("a second save wrote: %+v", st)
 			}
-			if st := mustLoad(rt, d, s, false); st.Restored+st.Updated+st.Deleted != 0 {
-				rt.Fatalf("a second load changed the store: %+v", st)
+			if st := mustLoad(rt, d, s, false); st.Restored+st.Updated+st.Deleted != 0 || st.Unchanged != len(want) || st.SkippedOlder != 0 {
+				rt.Fatalf("a second load changed the store, or did not see each memory as unchanged: %+v", st)
 			}
 		}
 		if after := dirSnapshot(rt, d.root); !reflect.DeepEqual(after, files) {
@@ -463,7 +463,7 @@ func TestTwoMachinesNewestWinsProperty(t *testing.T) {
 		// The state is stable: one more round writes nothing.
 		files := dirSnapshot(rt, root)
 		for machine := range stores {
-			if st := mustLoad(rt, dirs[machine], stores[machine], false); st.Restored+st.Updated+st.Deleted != 0 {
+			if st := mustLoad(rt, dirs[machine], stores[machine], false); st.Restored+st.Updated+st.Deleted+len(st.StoreNewer)+len(st.SameTime) != 0 {
 				rt.Fatalf("%s: a load after the last round changed the store: %+v", hosts[machine], st)
 			}
 			if st := save(machine); st.changes() != 0 || len(st.FileNewer)+len(st.SameTime)+len(st.NotInStore) != 0 {
@@ -606,6 +606,42 @@ func TestReadMemDirRefusesAMovedFile(t *testing.T) {
 
 // Neither side wins when the file and the store have one time and not one
 // content. The commands list the keypath, and --force decides.
+// A load says which memories it did not take. A memory that is equal in
+// the file and in the store is not one of them. Until 2026-12-08 each
+// equal memory was "kept (local newer)", so a pull with no change looked
+// like a list of conflicts.
+func TestLoadListsWhatItDidNotTake(t *testing.T) {
+	a, b := newTestStore(t), newTestStore(t)
+	d := newTestMemDir(t, filepath.Join(t.TempDir(), memDirName), false, "alpha")
+	writeAt(t, a, "p", "notes.equal", "one text", WriteMeta{}, false, 100)
+	writeAt(t, a, "p", "notes.changed", "old", WriteMeta{}, false, 100)
+	mustSave(t, d, a, false)
+	mustLoad(t, d, b, false)
+	if st := mustLoad(t, d, b, false); st.Unchanged != 2 || st.SkippedOlder != 0 || len(st.StoreNewer)+len(st.SameTime) != 0 {
+		t.Fatalf("a load with no change: %+v", st)
+	}
+	// The second machine changes one memory and does not save it.
+	writeAt(t, b, "p", "notes.changed", "new", WriteMeta{}, false, 200)
+	st := mustLoad(t, d, b, false)
+	if st.Unchanged != 1 || st.SkippedOlder != 1 || !slices.Equal(st.StoreNewer, []string{"notes.changed"}) || len(st.SameTime) != 0 {
+		t.Fatalf("a load with a newer store: %+v", st)
+	}
+	if st.Restored+st.Updated+st.Deleted != 0 {
+		t.Fatalf("the load changed the store: %+v", st)
+	}
+	if m, _ := b.GetLatest("p", "notes.changed"); m.Content != "new" {
+		t.Fatalf("the newer state of the store: %+v", m)
+	}
+	// With force the file wins, so the load has nothing to list.
+	st = mustLoad(t, d, b, true)
+	if st.Updated != 1 || st.Unchanged != 1 || len(st.StoreNewer)+len(st.SameTime) != 0 {
+		t.Fatalf("a forced load: %+v", st)
+	}
+	if m, _ := b.GetLatest("p", "notes.changed"); m.Content != "old" {
+		t.Fatalf("the forced state: %+v", m)
+	}
+}
+
 func TestSameTimeAndOtherContentNeedsForce(t *testing.T) {
 	a, b := newTestStore(t), newTestStore(t)
 	d := newTestMemDir(t, filepath.Join(t.TempDir(), memDirName), false, "alpha")
@@ -615,7 +651,7 @@ func TestSameTimeAndOtherContentNeedsForce(t *testing.T) {
 	if st := mustSave(t, d, a, false); !slices.Equal(st.SameTime, []string{"todo.k"}) || st.changes() != 0 {
 		t.Fatalf("save: %+v", st)
 	}
-	if st := mustLoad(t, d, a, false); st.SkippedOlder != 1 {
+	if st := mustLoad(t, d, a, false); st.SkippedOlder != 1 || !slices.Equal(st.SameTime, []string{"todo.k"}) || len(st.StoreNewer) != 0 {
 		t.Fatalf("load: %+v", st)
 	}
 	// The forced file must also be the newest one for the other machine.
