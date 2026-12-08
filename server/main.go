@@ -161,7 +161,7 @@ func main() {
 	// own simple arg handling and don't spin up the server.
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "tree", "get", "show", "cat", "history", "log", "set", "edit", "rm", "delete", "ui", "tui", "completions", "__complete":
+		case "tree", "get", "show", "cat", "history", "log", "set", "edit", "rm", "delete", "ui", "tui", "init", "save", "load", "completions", "__complete":
 			os.Exit(cmdCLI(os.Args[1:]))
 		case "stop":
 			os.Exit(cmdStop(os.Args[2:]))
@@ -483,7 +483,9 @@ func printUsage() {
   memstated search QUERY...        alias of "memstate search"
   memstate <verb>                  browse and edit the store: tree, get,
                                    history, search, set, edit, rm, ui,
-                                   projects, status. See "memstate --help".
+                                   projects, status; init, save and load for
+                                   the memory directory .memstate/ of a
+                                   repository. See "memstate --help".
   memstated upgrade [--addr HOST:PORT]
                                    download the latest release binary over this
                                    one and restart the shared daemon of this
@@ -736,17 +738,7 @@ func cmdImport(args []string) int {
 
 	stats, err := store.Merge(&data, *project, *force)
 	for _, st := range stats {
-		fmt.Printf("%s: %d restored, %d updated, %d deleted, %d unchanged, %d kept (local newer)\n",
-			st.ProjectID, st.Restored, st.Updated, st.Deleted, st.Unchanged, st.SkippedOlder)
-		for _, r := range st.Renamed {
-			fmt.Printf("  renamed %q to %q (unsafe characters in the keypath)\n", r.From, r.To)
-		}
-		for _, kp := range st.Relabeled {
-			fmt.Printf("  converted the unsafe characters in a category or topic of %q\n", kp)
-		}
-		for _, kp := range st.SkippedPurged {
-			fmt.Printf("  did not restore %q (purged here with memstate ui)\n", kp)
-		}
+		printMergeStats(os.Stdout, st)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "memstated import: %v\n", err)
@@ -757,14 +749,35 @@ func cmdImport(args []string) int {
 		return 0
 	}
 	fmt.Printf("merged into %s\n", dbPath)
-	// Vectors were dropped for changed keys and never existed for restored
-	// ones; rebuild synchronously so semantic search works immediately.
-	// If Ollama is down this logs and moves on — the daemon's startup
-	// backfill is the safety net.
+	backfillAfterMerge(store)
+	return 0
+}
+
+// printMergeStats prints what Merge did to one project. cmdImport and the
+// load of a memory directory share it.
+func printMergeStats(w io.Writer, st MergeStats) {
+	fmt.Fprintf(w, "%s: %d restored, %d updated, %d deleted, %d unchanged, %d kept (local newer)\n",
+		st.ProjectID, st.Restored, st.Updated, st.Deleted, st.Unchanged, st.SkippedOlder)
+	for _, r := range st.Renamed {
+		fmt.Fprintf(w, "  renamed %q to %q (unsafe characters in the keypath)\n", r.From, r.To)
+	}
+	for _, kp := range st.Relabeled {
+		fmt.Fprintf(w, "  converted the unsafe characters in a category or topic of %q\n", kp)
+	}
+	for _, kp := range st.SkippedPurged {
+		fmt.Fprintf(w, "  did not restore %q (purged here with memstate ui)\n", kp)
+	}
+}
+
+// backfillAfterMerge makes the vectors that a merge left missing, with the
+// embedder of this machine. Vectors were dropped for changed keys and never
+// existed for restored ones; rebuild synchronously so semantic search works
+// immediately. If the embedding server is down this logs and moves on — the
+// daemon's startup backfill is the safety net. Tests replace it.
+var backfillAfterMerge = func(store *Store) {
 	emb := NewEmbedder("", "", 0)
 	emb.BackfillEmbeddings(store)
 	emb.WaitForPending()
-	return 0
 }
 
 // cmdEmbed manages the stored vector sets: `status` lists models with row

@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +29,12 @@ import (
 // own vectors, with its own model, after a load.
 
 const (
+	memDirName          = ".memstate"
+	memDirMarker        = "memstate.json"
+	memDirAttributes    = ".gitattributes"
+	memDirFormat        = "memstate-dir"
+	memDirFormatVersion = 1
+
 	memFileExt   = ".md"
 	memFileFence = "---"
 	// memOtherDir holds the memory files of the keypaths that have no
@@ -239,4 +248,428 @@ func isWindowsDevice(s string) bool {
 		return true
 	}
 	return len(s) == 4 && (s[:3] == "com" || s[:3] == "lpt") && s[3] >= '0' && s[3] <= '9'
+}
+
+// memDirConfig is the marker file of a memory directory. The file makes
+// the directory known as one, and it holds the options that each machine
+// follows.
+type memDirConfig struct {
+	Format        string `json:"format"`
+	FormatVersion int    `json:"format_version"`
+	// ByHost puts the memory files that a machine writes below a directory
+	// with the host slug of that machine.
+	ByHost bool `json:"by_host"`
+}
+
+// errNoMemDir says that a directory has no marker file.
+var errNoMemDir = errors.New("no memory directory")
+
+// readMemDirConfig reads the marker file of the memory directory at root.
+// A marker of a later format is refused, as an export file is.
+func readMemDirConfig(root string) (memDirConfig, error) {
+	var cfg memDirConfig
+	data, err := os.ReadFile(filepath.Join(root, memDirMarker))
+	if errors.Is(err, fs.ErrNotExist) {
+		return cfg, errNoMemDir
+	}
+	if err != nil {
+		return cfg, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return cfg, fmt.Errorf("%s: %w", memDirMarker, err)
+	}
+	if cfg.Format != memDirFormat {
+		return cfg, fmt.Errorf("%s: the format is %q, not %q", memDirMarker, cfg.Format, memDirFormat)
+	}
+	if cfg.FormatVersion != memDirFormatVersion {
+		return cfg, fmt.Errorf("%s: format_version %d (this build reads %d)",
+			memDirMarker, cfg.FormatVersion, memDirFormatVersion)
+	}
+	return cfg, nil
+}
+
+func writeMemDirConfig(root string, cfg memDirConfig) error {
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(root, memDirMarker), append(data, '\n'))
+}
+
+// writeFileAtomic writes data to a temporary file in the directory of path
+// and renames it to path, so that a reader never gets a part of a file.
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".memstate-*.tmp")
+	if err != nil {
+		return err
+	}
+	// After the rename the temporary name is gone and this does nothing.
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// memDirHost names this machine in a memory directory. Tests replace it to
+// act as two machines.
+var memDirHost = hostSlug
+
+// memDir is one memory directory, as this machine uses it.
+type memDir struct {
+	root   string // the .memstate directory
+	byHost bool
+	host   string // the host slug of this machine
+}
+
+// openMemDir opens the memory directory at root. It returns errNoMemDir
+// when root has no marker file.
+func openMemDir(root string) (*memDir, error) {
+	cfg, err := readMemDirConfig(root)
+	if err != nil {
+		return nil, err
+	}
+	d := &memDir{root: filepath.Clean(root), byHost: cfg.ByHost, host: memDirHost()}
+	if d.byHost && !portableSegment(d.host) {
+		return nil, fmt.Errorf("the host slug %q cannot be the name of a directory", d.host)
+	}
+	return d, nil
+}
+
+// dirFile is one memory file of a memory directory.
+type dirFile struct {
+	rel string // the path below the directory, with "/"
+	// owner is the host directory that holds the file, and "" for a file
+	// that is not below one.
+	owner string
+	mem   ExportMemory
+}
+
+// maxDirErrors is the number of bad files that readMemDir names.
+const maxDirErrors = 10
+
+// readMemDir reads each memory file below root and groups the files by
+// keypath. It reads all files before it returns, and one file that it
+// cannot use is an error: a caller must not change a store or a directory
+// from a part of the files.
+//
+// The keypath comes from the header. The path must agree with it: the path
+// of memoryPath, or that path below one host directory. A file that a
+// person moved or copied is thus an error and not a second copy.
+func readMemDir(root string) (map[string][]dirFile, error) {
+	files := map[string][]dirFile{}
+	var bad []error
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.Type().IsRegular() || filepath.Ext(path) != memFileExt {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		m, err := decodeMemoryFile(data)
+		if err != nil {
+			bad = append(bad, fmt.Errorf("%s: %w", rel, err))
+			return nil
+		}
+		want := memoryPath(m.Keypath)
+		owner, below := strings.CutSuffix(rel, "/"+want)
+		if rel == want {
+			owner = ""
+		} else if !below || strings.Contains(owner, "/") {
+			bad = append(bad, fmt.Errorf("%s: the path does not agree with the keypath %q of the header (%s, or that path below one host directory)",
+				rel, m.Keypath, want))
+			return nil
+		}
+		files[m.Keypath] = append(files[m.Keypath], dirFile{rel: rel, owner: owner, mem: m})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(bad) > maxDirErrors {
+		more := fmt.Errorf("and %d more files", len(bad)-maxDirErrors)
+		bad = append(bad[:maxDirErrors:maxDirErrors], more)
+	}
+	if len(bad) > 0 {
+		return nil, errors.Join(bad...)
+	}
+	return files, nil
+}
+
+// bestFile gives the file that counts for a keypath that more than one file
+// holds: the newest. For files of one time it is the first path, so that
+// each machine selects the same file.
+func bestFile(files []dirFile) dirFile {
+	best := files[0]
+	for _, f := range files[1:] {
+		if f.mem.CreatedAt > best.mem.CreatedAt ||
+			(f.mem.CreatedAt == best.mem.CreatedAt && f.rel < best.rel) {
+			best = f
+		}
+	}
+	return best
+}
+
+// owns reports whether this machine can write and remove f. With by_host a
+// machine changes only the files below its host directory, so two machines
+// never change one file and a git merge of their work has no conflict.
+// Without by_host each file belongs to each machine.
+func (d *memDir) owns(f dirFile) bool {
+	return !d.byHost || f.owner == d.host
+}
+
+// pathOf gives the path of the file that this machine writes for a keypath.
+func (d *memDir) pathOf(keypath string) string {
+	if d.byHost {
+		return d.host + "/" + memoryPath(keypath)
+	}
+	return memoryPath(keypath)
+}
+
+// sameMemoryState reports whether two versions hold one state: both
+// deleted, or the same content, category and topics. This is the rule by
+// which writeExec makes no new version. The source and the time are not
+// state.
+func sameMemoryState(a, b ExportMemory) bool {
+	if a.Tombstone || b.Tombstone {
+		return a.Tombstone == b.Tombstone
+	}
+	return a.Content == b.Content && a.Category == b.Category && slices.Equal(a.Topics, b.Topics)
+}
+
+// latestVersions gives the latest version of each keypath of a project,
+// tombstones included. A project that the store does not hold has none.
+func latestVersions(s *Store, project string) (map[string]ExportMemory, error) {
+	current := map[string]ExportMemory{}
+	data, err := s.Export([]string{project})
+	if errors.Is(err, ErrProjectNotFound) {
+		return current, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, pe := range data.Projects {
+		// Export gives the versions of a keypath in order, so the last
+		// one stays.
+		for _, m := range pe.Memories {
+			current[m.Keypath] = m
+		}
+	}
+	return current, nil
+}
+
+// SaveStats reports what a save did to a memory directory.
+type SaveStats struct {
+	Added     int // no file held the keypath
+	Updated   int // the store was newer than the file
+	Deleted   int // the store holds a tombstone that is newer than the file
+	Unchanged int // the file holds the state of the store
+	// Removed lists the files that the save removed: an older file of a
+	// keypath that a newer file holds, and the file of a purged keypath.
+	Removed []string
+	// FileNewer lists the keypaths whose file is newer than the store.
+	FileNewer []string
+	// SameTime lists the keypaths whose file and store version have one
+	// time and not one state. Neither side wins.
+	SameTime []string
+	// NotInStore lists the keypaths of files that the store does not hold.
+	NotInStore []string
+	// PurgedKept lists the keypaths that were purged here and that a file
+	// of another host still holds.
+	PurgedKept []string
+}
+
+// save writes the current memories of a project to the memory directory.
+//
+// The newest version wins, as in Merge: save writes a file only when the
+// store holds another state and is newer than the file, and it lists the
+// keypaths that it did not write. force makes the store win, and gives the
+// file a time after the older file, so that the forced state is also the
+// newest one for the other machines. A file is written only when the state
+// differs, so a second save writes nothing.
+//
+// A tombstone becomes a file only when a file holds the keypath: with no
+// file, no other machine has the memory from here.
+//
+// A keypath that was purged here loses its file when the file is not newer
+// than the purge: a purge says that the memory must not be in the
+// collection. Git history still holds the text.
+func (d *memDir) save(s *Store, project string, force bool) (*SaveStats, error) {
+	files, err := readMemDir(d.root)
+	if err != nil {
+		return nil, err
+	}
+	current, err := latestVersions(s, project)
+	if err != nil {
+		return nil, err
+	}
+	holder := map[string]string{} // path of each file to its keypath
+	keypaths := make([]string, 0, len(current)+len(files))
+	for kp, group := range files {
+		for _, f := range group {
+			holder[f.rel] = kp
+		}
+		if _, ok := current[kp]; !ok {
+			keypaths = append(keypaths, kp)
+		}
+	}
+	for kp := range current {
+		keypaths = append(keypaths, kp)
+	}
+	slices.Sort(keypaths)
+
+	st := &SaveStats{}
+	remove := func(group []dirFile, keep string) error {
+		removed, err := d.removeOwned(group, keep)
+		st.Removed = append(st.Removed, removed...)
+		return err
+	}
+	for _, kp := range keypaths {
+		group := files[kp]
+		local, inStore := current[kp]
+		if !inStore {
+			at, purged, err := purgedAt(s.db, project, kp)
+			if err != nil {
+				return st, err
+			}
+			if !purged || bestFile(group).mem.CreatedAt > at {
+				st.NotInStore = append(st.NotInStore, kp)
+				continue
+			}
+			before := len(st.Removed)
+			if err := remove(group, ""); err != nil {
+				return st, err
+			}
+			if len(st.Removed)-before < len(group) {
+				st.PurgedKept = append(st.PurgedKept, kp)
+			}
+			continue
+		}
+		if len(group) == 0 {
+			if local.Tombstone {
+				continue
+			}
+		} else {
+			best := bestFile(group)
+			switch {
+			case sameMemoryState(local, best.mem):
+				if err := remove(group, best.rel); err != nil {
+					return st, err
+				}
+				st.Unchanged++
+				continue
+			case local.CreatedAt > best.mem.CreatedAt:
+			case force:
+				local.CreatedAt = best.mem.CreatedAt + 1
+			case local.CreatedAt == best.mem.CreatedAt:
+				st.SameTime = append(st.SameTime, kp)
+				continue
+			default:
+				st.FileNewer = append(st.FileNewer, kp)
+				continue
+			}
+		}
+		target := d.pathOf(kp)
+		if other, taken := holder[target]; taken && other != kp {
+			return st, fmt.Errorf("the file %s holds the keypath %q, and the keypath %q needs that path", target, other, kp)
+		}
+		data, err := encodeMemoryFile(local)
+		if err != nil {
+			return st, fmt.Errorf("keypath %q: %w", kp, err)
+		}
+		if err := writeFileAtomic(filepath.Join(d.root, filepath.FromSlash(target)), data); err != nil {
+			return st, err
+		}
+		if err := remove(group, target); err != nil {
+			return st, err
+		}
+		switch {
+		case len(group) == 0:
+			st.Added++
+		case local.Tombstone:
+			st.Deleted++
+		default:
+			st.Updated++
+		}
+	}
+	return st, nil
+}
+
+// removeOwned removes the files of group that this machine owns, except
+// the file at keep, and then each directory that became empty. It returns
+// the paths that it removed.
+func (d *memDir) removeOwned(group []dirFile, keep string) ([]string, error) {
+	var removed []string
+	for _, f := range group {
+		if f.rel == keep || !d.owns(f) {
+			continue
+		}
+		path := filepath.Join(d.root, filepath.FromSlash(f.rel))
+		if err := os.Remove(path); err != nil {
+			return removed, err
+		}
+		removed = append(removed, f.rel)
+		// os.Remove refuses a directory that is not empty, which ends
+		// the loop. The loop never reaches the memory directory itself.
+		for dir := filepath.Dir(path); len(dir) > len(d.root); dir = filepath.Dir(dir) {
+			if os.Remove(dir) != nil {
+				break
+			}
+		}
+	}
+	return removed, nil
+}
+
+// load merges the memory files into the store with Store.Merge, so the
+// rules are those of an import: a keypath that the store does not hold
+// comes in, a file that is newer than the store wins, and force makes each
+// file win. Vectors are not in the files: the caller makes them with the
+// embedder of this machine.
+//
+// load reads and checks each file before it changes the store. A directory
+// with no memory file changes nothing and makes no project.
+func (d *memDir) load(s *Store, project string, force bool) (*MergeStats, error) {
+	files, err := readMemDir(d.root)
+	if err != nil {
+		return nil, err
+	}
+	st := &MergeStats{ProjectID: project}
+	if len(files) == 0 {
+		return st, nil
+	}
+	memories := make([]ExportMemory, 0, len(files))
+	for _, group := range files {
+		memories = append(memories, bestFile(group).mem)
+	}
+	stats, err := s.Merge(&ExportData{
+		Format:        exportFormat,
+		FormatVersion: exportFormatVersion,
+		Projects:      []ProjectExport{{ProjectID: project, Memories: memories}},
+	}, "", force)
+	if len(stats) == 1 {
+		st = &stats[0]
+	}
+	return st, err
 }

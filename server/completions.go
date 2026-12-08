@@ -143,6 +143,9 @@ _memstate() {
         'rm:tombstone a keypath or a subtree'
         'delete:alias of rm'
         'ui:terminal browser of the store and its raw tables'
+        'init:make the memory directory .memstate/ of this repository'
+        'save:write the memories of the project to .memstate/'
+        'load:merge .memstate/ into the store'
         'projects:live projects with memory counts'
         'status:daemon health'
         'config:settings, their sources, and the running daemon'
@@ -191,6 +194,21 @@ _memstate() {
             '--no-color[disable ANSI colors]' \
             '--db=[SQLite file to read; without --addr the session is read-only]:SQLite file:_files' \
             '--addr=[shared daemon address for writes]:address: ' && ret=0 ;;
+        init)
+          _arguments \
+            '--by-host[each machine writes below a directory with its host name]' \
+            '--project=[a project other than the one of this repository]:project:_memstate_projects' \
+            '--db=[SQLite file]:SQLite file:_files' && ret=0 ;;
+        save)
+          _arguments \
+            '--force[the store wins over a file that is newer]' \
+            '--project=[a project other than the one of this repository]:project:_memstate_projects' \
+            '--db=[SQLite file]:SQLite file:_files' && ret=0 ;;
+        load)
+          _arguments \
+            '--force[each file wins, also over a newer version in the store]' \
+            '--project=[a project other than the one of this repository]:project:_memstate_projects' \
+            '--db=[SQLite file]:SQLite file:_files' && ret=0 ;;
         projects)
           _arguments '--db=[SQLite file]:SQLite file:_files' && ret=0 ;;
         status)

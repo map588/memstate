@@ -638,6 +638,7 @@ setting that changed. `MEMSTATE_CONFIG` names another file, and
 | SQLite DB | `~/.memstate/memstate.db` (override with `MEMSTATE_DB`, and `~/` is expanded) |
 | Daemon log | `memstated.log` next to the DB (default `~/.memstate/memstated.log`) |
 | Shared daemon address | `~/.memstate/daemon.addr`, next to the DB. A `--addr` daemon writes it at startup and removes it at shutdown. |
+| Memory directory | `.memstate/` at the top of a repository, after `memstate init`: one text file for each memory of the project, for git. See [Memories in the repository](#memories-in-the-repository-memstate-init). |
 | Embedding URL | `http://127.0.0.1:11434` (override with `MEMSTATE_EMBEDDING_URL` or `--embedding-url`). A URL that ends in `/v1` selects an OpenAI-compatible API. |
 | Embed model | `nomic-embed-text` (override with `MEMSTATE_EMBED_MODEL` or `--embed-model`) |
 | Embed timeout | `60s` per embedding call (override with `MEMSTATE_EMBED_TIMEOUT` or `--embed-timeout`). Must cover a cold model load: a 4B model needs about 20s on first use. |
@@ -877,6 +878,96 @@ new shell:
 ```bash
 memstate completions zsh > "${fpath[1]}/_memstate"
 ```
+
+## Memories in the repository (`memstate init`)
+
+The store is one SQLite file on one machine. To share the memories of a
+project with your other machines, put a text copy of them into the
+repository and let git carry it:
+
+```bash
+memstate init            # make .memstate/ in this repository, then load and save
+memstate save            # store -> files
+memstate load            # files -> store
+```
+
+`memstate init` makes the memory directory `.memstate/` at the top of the
+repository. It holds one text file for each memory of the project:
+
+```
+.memstate/
+  memstate.json               the marker of the directory, with its options
+  .gitattributes              git must not change the line ends of a memory
+  decisions/use_wal.md        the memory at decisions.use_wal
+```
+
+```
+---
+keypath: "decisions.use_wal"
+updated: "2026-12-08T14:03:22Z"
+category: "decision"
+topics: ["storage","sqlite"]
+---
+WAL, because a reader must not wait for a writer.
+```
+
+To commit the directory or to ignore it is your decision: `init` does not
+change `.gitignore`. A committed directory shows each memory of the project
+to each person who can read the repository. Read the files before the first
+commit to a public repository.
+
+The store stays the place where memstate searches. The files are a copy for
+git, and the three verbs open the SQLite file directly, so they need no
+daemon.
+
+- **`memstate save`** writes the current memories of the project to the
+  files. It writes a file only when the memory changed, so `git status`
+  shows the memories that changed.
+- **`memstate load`** merges the files into the store. It is an import,
+  with the rules of `memstated import`. A file holds text only: no vector
+  and no model name. After a load this machine makes its own vectors with
+  its own embedding model, and it uses its own reranker.
+- **The newest version wins**, in each direction. Each file holds the time
+  of its version. `load` takes a file that is newer than the store, `save`
+  writes a file when the store is newer, and each command lists the
+  keypaths that it did not change. `--force` makes one side win: the store
+  for `save`, the files for `load`. The version that loses stays in the
+  history.
+- A delete becomes a file with `deleted: true`, so that the delete reaches
+  the other machines.
+- The project is the one of the directory name, as for each other verb.
+  When a clone has another directory name, use `--project ID`. The shared
+  scope never goes into a repository.
+- Do not edit a memory file by hand. Change the memory with the tools or
+  with `memstate edit`, then save.
+
+`memstate init --by-host` puts the files of each machine below a directory
+with its host name: `.memstate/mattbook/decisions/use_wal.md`. A machine
+then writes and removes only its own files, so the work of two machines
+merges in git with no conflict. When more than one file holds a keypath,
+the newest one counts, and each machine removes its older file at its next
+save. The marker file holds the option, so each machine follows it. The
+option is set when the directory is made.
+
+Limits:
+
+- Without `--by-host`, two machines that change one memory give a normal
+  git conflict in that file. With it, two branches of one machine that each
+  commit after one memory changed still do. Keep the version with the newer
+  `updated`. `load` and `save` refuse a file with conflict markers, name
+  it, and change nothing.
+- When a file and the store hold another content with the same time, no
+  side wins. The commands list the keypath, and `--force` decides.
+- The rule needs clocks that agree to about one second, as
+  `memstated import` does.
+- A file with `deleted: true` stays in the directory. A purge
+  (`memstate ui`, `X`) removes the file of this machine at the next save,
+  but git history keeps the text.
+- A machine whose daemon runs on another machine (`MEMSTATE_ADDR`) has no
+  local store, so the three verbs do nothing useful there.
+- `load` puts the text of a repository into your store, and the recall hook
+  shows memories to a model. Load only a repository that you trust, as you
+  do with its `CLAUDE.md`.
 
 ## How the pieces fit
 

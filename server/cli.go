@@ -132,6 +132,7 @@ func printCLIUsage(w io.Writer) {
 
 Browse and edit the memstate store. Reads open the SQLite file directly;
 writes go through the shared daemon (MEMSTATE_ADDR, else daemon.addr).
+init, save and load open the SQLite file directly and need no daemon.
 
   memstate tree     [KEYPATH]              keypath tree with metadata, plus the
                                            shared scope for this host
@@ -150,6 +151,18 @@ writes go through the shared daemon (MEMSTATE_ADDR, else daemon.addr).
   memstate ui                              terminal browser: projects, keypath tree,
                                            content and history, the raw SQLite tables;
                                            edits and deletes go through the daemon
+  memstate init     [--by-host]            make the memory directory .memstate/ of
+                                           this repository: one text file for each
+                                           memory, for git to carry between machines;
+                                           then load and save. --by-host: each machine
+                                           writes below a directory with its host name
+  memstate save     [--force]              write the memories of the project to
+                                           .memstate/; the newest version wins
+                                           (--force: the store wins)
+  memstate load     [--force]              merge .memstate/ into the store, as an
+                                           import; the newest version wins (--force:
+                                           the files win); this machine makes its own
+                                           vectors
   memstate projects                       live projects with memory counts
   memstate status   [--addr HOST:PORT]     daemon health
   memstate config   [set KEY VALUE|unset KEY|path]
@@ -194,6 +207,12 @@ func cmdCLI(args []string) int {
 		return cliRm(rest)
 	case "ui", "tui":
 		return cliUI(rest)
+	case "init":
+		return cliInit(rest)
+	case "save":
+		return cliSave(rest)
+	case "load":
+		return cliLoad(rest)
 	case "projects":
 		return cmdProjects(rest)
 	case "status":
