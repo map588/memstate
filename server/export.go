@@ -132,7 +132,10 @@ type RenamedKeypath struct{ From, To string }
 //     verbatim (versions, timestamps, and parent links preserved);
 //   - the file's latest is strictly newer (created_at) → it is replayed
 //     through the normal write path, so it supersedes, tombstones, or
-//     dedupes to unchanged exactly as if it had been written by hand;
+//     dedupes to unchanged exactly as if it had been written by hand. The
+//     new local version keeps the time of the file, not the time of the
+//     import: a file that arrives later with a time between the two must
+//     still win (TestMergeKeepsTheTimeOfTheFile);
 //   - otherwise the local version wins and the keypath is skipped.
 //
 // A keypath that was purged here (Store.Purge) is the exception to the
@@ -144,7 +147,8 @@ type RenamedKeypath struct{ From, To string }
 // Re-importing the same file is a no-op, which makes A→B→A ping-pong safe.
 // force disables the timestamp comparison: the file's latest is replayed
 // even when the local version is newer (identical state still dedupes to
-// unchanged, so a forced re-import stays a no-op).
+// unchanged, so a forced re-import stays a no-op). That version is new
+// here, so it gets a time after the local version.
 // Each project entry is one transaction — a failure rolls back that project
 // entirely. Any merge into a soft-deleted local project revives it, like
 // every other write. Vectors for updated keypaths are dropped so the
@@ -338,12 +342,22 @@ func mergeKeypath(tx dbExec, target string, chain []ExportMemory, st *MergeStats
 		return nil
 	}
 
+	// The time of the new local version. Without force the file is newer
+	// than the local version, and its time is kept. With force the file
+	// can be older: then the version is new here and gets the current
+	// time, or the second after the local version when the clock of this
+	// machine is behind it.
+	at := srcLatest.CreatedAt
+	if at <= local.CreatedAt {
+		at = max(time.Now().Unix(), local.CreatedAt+1)
+	}
+
 	if srcLatest.Tombstone {
 		if local.Tombstone {
 			st.Unchanged++
 			return nil
 		}
-		if _, _, err := writeExec(tx, target, kp, "", WriteMeta{}, true); err != nil {
+		if _, _, err := writeExecAt(tx, target, kp, "", WriteMeta{}, true, at); err != nil {
 			return err
 		}
 		st.Deleted++
@@ -351,7 +365,7 @@ func mergeKeypath(tx dbExec, target string, chain []ExportMemory, st *MergeStats
 	}
 
 	meta := WriteMeta{Source: srcLatest.Source, Category: srcLatest.Category, Topics: srcLatest.Topics}
-	stored, prev, err := writeExec(tx, target, kp, srcLatest.Content, meta, false)
+	stored, prev, err := writeExecAt(tx, target, kp, srcLatest.Content, meta, false, at)
 	if err != nil {
 		return err
 	}

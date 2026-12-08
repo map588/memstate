@@ -436,6 +436,13 @@ func (s *Store) Write(projectID, keypath, content string, meta WriteMeta, tombst
 // values point at the same prior memory — callers detect "unchanged" via
 // pointer or ID equality.
 func writeExec(exec dbExec, projectID, keypath, content string, meta WriteMeta, tombstone bool) (*Memory, *Memory, error) {
+	return writeExecAt(exec, projectID, keypath, content, meta, tombstone, time.Now().Unix())
+}
+
+// writeExecAt is writeExec with the time of the new version from the caller.
+// Merge uses it: a version that comes from a file keeps the time of the
+// file, so that a later file with a newer time still wins.
+func writeExecAt(exec dbExec, projectID, keypath, content string, meta WriteMeta, tombstone bool, at int64) (*Memory, *Memory, error) {
 	// A tombstone skips both gates, so an old mistake in _shared and a name
 	// that an older daemon accepted can be deleted.
 	if !tombstone {
@@ -461,7 +468,6 @@ func writeExec(exec dbExec, projectID, keypath, content string, meta WriteMeta, 
 		nextVer = prev.Version + 1
 		parent = sql.NullInt64{Int64: prev.ID, Valid: true}
 	}
-	now := time.Now().Unix()
 	tombVal := 0
 	if tombstone {
 		tombVal = 1
@@ -483,7 +489,7 @@ func writeExec(exec dbExec, projectID, keypath, content string, meta WriteMeta, 
 	res, err := exec.Exec(
 		`INSERT INTO memories(project_id, keypath, content, source, category, topics, version, parent_id, tombstone, created_at)
 		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		projectID, keypath, content, srcArg, catArg, topicsArg, nextVer, parent, tombVal, now,
+		projectID, keypath, content, srcArg, catArg, topicsArg, nextVer, parent, tombVal, at,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -517,7 +523,7 @@ func writeExec(exec dbExec, projectID, keypath, content string, meta WriteMeta, 
 	m := &Memory{
 		ID: id, ProjectID: projectID, Keypath: keypath, Content: content,
 		Source: meta.Source, Category: meta.Category, Topics: meta.Topics,
-		Version: nextVer, Tombstone: tombstone, CreatedAt: now,
+		Version: nextVer, Tombstone: tombstone, CreatedAt: at,
 	}
 	if parent.Valid {
 		pid := parent.Int64

@@ -207,6 +207,65 @@ func TestMergeForceOverridesNewerLocal(t *testing.T) {
 	}
 }
 
+// TestMergeKeepsTheTimeOfTheFile holds the lost update of 2026-12-08. Machine
+// B takes X from a file. Machine A changed the fact to Y before B took X,
+// and the file with Y arrives later. When the replay gave the new version
+// the time of the import, B saw Y as older than its own row and kept X.
+func TestMergeKeepsTheTimeOfTheFile(t *testing.T) {
+	s := newTestStore(t)
+	if _, _, err := s.Write("p", "k", "old", WriteMeta{}, false); err != nil {
+		t.Fatal(err)
+	}
+	setCreatedAt(t, s, "p", "k", 1, 100)
+
+	merge := func(m ExportMemory, force bool) MergeStats {
+		t.Helper()
+		m.Keypath, m.Version = "k", 1
+		stats, err := s.Merge(exportOf("p", m), "", force)
+		if err != nil || len(stats) != 1 {
+			t.Fatalf("merge %+v: %+v err=%v", m, stats, err)
+		}
+		return stats[0]
+	}
+	latest := func() *Memory {
+		t.Helper()
+		m, err := s.GetLatest("p", "k")
+		if err != nil || m == nil {
+			t.Fatalf("latest: %+v err=%v", m, err)
+		}
+		return m
+	}
+
+	if st := merge(ExportMemory{Content: "X", CreatedAt: 200}, false); st.Updated != 1 {
+		t.Fatalf("X: %+v", st)
+	}
+	if m := latest(); m.Content != "X" || m.CreatedAt != 200 {
+		t.Fatalf("X must keep the time of the file: %+v", m)
+	}
+	// Y is from a time after X and long before the time of this test.
+	if st := merge(ExportMemory{Content: "Y", CreatedAt: 300}, false); st.Updated != 1 {
+		t.Fatalf("Y must win, it is newer than X: %+v", st)
+	}
+	if m := latest(); m.Content != "Y" || m.CreatedAt != 300 {
+		t.Fatalf("Y: %+v", m)
+	}
+	// A delete keeps the time of the file too.
+	if st := merge(ExportMemory{Tombstone: true, CreatedAt: 400}, false); st.Deleted != 1 {
+		t.Fatalf("delete: %+v", st)
+	}
+	if m := latest(); !m.Tombstone || m.CreatedAt != 400 {
+		t.Fatalf("tombstone: %+v", m)
+	}
+	// A forced version from an older file is new here. It gets a time
+	// after the local version, so that the chain stays in time order.
+	if st := merge(ExportMemory{Content: "Z", CreatedAt: 50}, true); st.Updated != 1 {
+		t.Fatalf("forced Z: %+v", st)
+	}
+	if m := latest(); m.Content != "Z" || m.CreatedAt <= 400 {
+		t.Fatalf("forced Z must be newer than the local version: %+v", m)
+	}
+}
+
 func TestMergeIdenticalContentUnchanged(t *testing.T) {
 	s := newTestStore(t)
 	if _, _, err := s.Write("p", "k", "same", WriteMeta{}, false); err != nil {
