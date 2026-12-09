@@ -19,6 +19,8 @@
 #                           (default: run it when a terminal is present)
 #   MEMSTATE_INSTALL_SKILL  1 installs the Claude Code skill and hooks, 0 skips
 #                           them (default: ask when a terminal is present)
+#   MEMSTATE_GIT_IGNORE     1 adds .memstate/ to the global ignore file of git,
+#                           0 skips it (default: ask when a terminal is present)
 #   MEMSTATE_DOWNLOAD_URL   directory (http:// or file://) that holds the
 #                           release assets; for tests of a local `make release`
 #
@@ -157,6 +159,7 @@ install_skill() {
 main() {
   check01 MEMSTATE_SETUP
   check01 MEMSTATE_INSTALL_SKILL
+  check01 MEMSTATE_GIT_IGNORE
   command -v curl >/dev/null 2>&1 || die "curl is required"
   command -v tar >/dev/null 2>&1 || die "tar is required"
 
@@ -306,6 +309,28 @@ main() {
       fi
       ;;
   esac
+
+  # memstate gitignore keeps the memory directory of each repository on
+  # this machine until the repository opts in with the line !.memstate/ in
+  # its .gitignore. It asks only in a terminal; without one it says how to
+  # make the change. A release from before the verb does not have it, and
+  # the help text says if the verb is there.
+  local bin="$ROOT/server/memstated" help
+  if [ "${MEMSTATE_GIT_IGNORE:-}" != 0 ]; then
+    help="$("$bin" --help </dev/null 2>&1 || true)"
+    case "$help" in
+      *gitignore*)
+        if [ "${MEMSTATE_GIT_IGNORE:-}" = 1 ]; then
+          "$bin" gitignore </dev/null
+        elif has_tty; then
+          "$bin" gitignore --ask </dev/tty
+        else
+          "$bin" gitignore --ask </dev/null
+        fi || log "warning: memstate gitignore failed. Run it again later: memstate gitignore"
+        ;;
+      *) log "this release has no 'memstate gitignore'. Skipped the git ignore step." ;;
+    esac
+  fi
 
   log "done. Later, run this script again to update memstated and memstate-mcp together."
 }

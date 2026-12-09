@@ -41,6 +41,9 @@ The script does these steps:
    asks before it changes a config.
 4. It asks whether to install the Claude Code skill and hooks (see
    below).
+5. It asks whether to add `.memstate/` to the global ignore file of git
+   (`memstate gitignore`), so that each repository keeps its memories on
+   this machine until the repository opts in.
 
 Where the files go:
 
@@ -58,6 +61,10 @@ Set these environment variables to change what the script does:
 - `MEMSTATE_INSTALL_DIR` changes the directory for the links (macOS, Linux).
 - `MEMSTATE_SETUP=0` or `1` skips or runs `memstate-mcp setup` with no prompt.
 - `MEMSTATE_INSTALL_SKILL=0` or `1` skips or installs the skill with no prompt.
+- `MEMSTATE_GIT_IGNORE=0` or `1` skips or runs `memstate gitignore` with no
+  prompt. The verb keeps the memory directory of each repository on this
+  machine until the repository opts in (see
+  [Memories in the repository](#memories-in-the-repository-memstate-init)).
 
 For example:
 

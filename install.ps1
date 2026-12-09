@@ -19,6 +19,8 @@
 #                           (default: run it in an interactive session)
 #   MEMSTATE_INSTALL_SKILL  1 installs the Claude Code skill and hooks, 0 skips
 #                           them (default: ask in an interactive session)
+#   MEMSTATE_GIT_IGNORE     1 adds .memstate/ to the global ignore file of git,
+#                           0 skips it (default: ask in an interactive session)
 #   MEMSTATE_DOWNLOAD_URL   http(s) directory that holds the release assets;
 #                           for tests of a local `make release`
 #
@@ -224,6 +226,7 @@
 
     $setupChoice = Get-Choice 'MEMSTATE_SETUP'
     $skillChoice = Get-Choice 'MEMSTATE_INSTALL_SKILL'
+    $gitIgnoreChoice = Get-Choice 'MEMSTATE_GIT_IGNORE'
 
     # Windows 11 on ARM64 runs the x64 build.
     $arch = $env:PROCESSOR_ARCHITECTURE
@@ -398,6 +401,30 @@
                 Install-Skill
             } else {
                 Say 'skipped the Claude Code skill. To install it later, set MEMSTATE_INSTALL_SKILL=1 and run this script again.'
+            }
+        }
+
+        # memstate gitignore keeps the memory directory of each repository on
+        # this machine until the repository opts in with the line !.memstate/
+        # in its .gitignore. It asks only in a terminal; without one it says
+        # how to make the change. A release from before the verb does not
+        # have it, and the help text says if the verb is there.
+        if ($gitIgnoreChoice -ne '0') {
+            $daemonExe = Join-Path $ServerDir 'memstated.exe'
+            if ((Invoke-Captured $daemonExe @('--help')).Output -notmatch 'gitignore') {
+                Say "this release has no 'memstate gitignore'. Skipped the git ignore step."
+            } else {
+                if ($gitIgnoreChoice -ne '1' -and (Test-Interactive)) {
+                    & $daemonExe gitignore --ask
+                    $ignoreCode = $LASTEXITCODE
+                } else {
+                    $ignoreArgs = @('gitignore')
+                    if ($gitIgnoreChoice -ne '1') { $ignoreArgs += '--ask' }
+                    $ignore = Invoke-Captured $daemonExe $ignoreArgs
+                    Write-Host $ignore.Output
+                    $ignoreCode = $ignore.Code
+                }
+                if ($ignoreCode -ne 0) { Say 'warning: memstate gitignore failed. Run it again later: memstate gitignore' }
             }
         }
 

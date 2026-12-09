@@ -136,6 +136,8 @@ install: build  ## Install memstated to GOBIN and link memstate-mcp
 	@$(BLANK)
 	@$(call SAY,Or for Claude Code:)
 	@$(call SAY,  claude mcp add --scope user -- memstate memstate-mcp)
+	@$(BLANK)
+	-"$(call P,$(GOBIN)/memstated$(EXE))" gitignore --ask
 
 uninstall:  ## Remove installed binary and unlink proxy
 	-$(call RM_F,$(GOBIN)/memstated$(EXE))
