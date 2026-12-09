@@ -123,7 +123,7 @@ jobs:
           for _ in $(seq 50); do curl -fsS -o /dev/null http://127.0.0.1:8000/ && break; sleep 0.2; done
           export HOME="$RUNNER_TEMP/home"
           mkdir -p "$HOME/.claude"
-          unset XDG_DATA_HOME MEMSTATE_ADDR
+          unset XDG_DATA_HOME XDG_CONFIG_HOME MEMSTATE_ADDR
           export MEMSTATE_DOWNLOAD_URL=http://127.0.0.1:8000 MEMSTATE_SETUP=0 MEMSTATE_INSTALL_SKILL=1 MEMSTATE_GIT_IGNORE=1
           cat install.sh | bash
           cat install.sh | bash
@@ -229,7 +229,7 @@ jobs:
           set -euo pipefail
           export HOME="$RUNNER_TEMP/home-latest"
           mkdir -p "$HOME/.claude"
-          unset XDG_DATA_HOME MEMSTATE_ADDR
+          unset XDG_DATA_HOME XDG_CONFIG_HOME MEMSTATE_ADDR
           export MEMSTATE_SETUP=0 MEMSTATE_INSTALL_SKILL=1 MEMSTATE_GIT_IGNORE=1
           cat install.sh | bash
 
