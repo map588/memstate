@@ -291,10 +291,12 @@ func TestInitHooksWritesTheGitConfig(t *testing.T) {
 		}
 		const exe = `'/opt/it'\''s here/memstated'`
 		for key, want := range map[string]string{
-			"hook.memstate-save.event":   "pre-commit",
-			"hook.memstate-save.command": exe + " save --git-hook" + suffix,
-			"hook.memstate-load.event":   "post-merge\npost-checkout\npost-rewrite",
-			"hook.memstate-load.command": exe + " load --git-hook" + suffix,
+			"hook.memstate-save.event":    "pre-commit",
+			"hook.memstate-save.command":  exe + " save --git-hook" + suffix,
+			"hook.memstate-load.event":    "post-merge\npost-checkout\npost-rewrite",
+			"hook.memstate-load.command":  exe + " load --git-hook" + suffix,
+			"hook.memstate-index.event":   "post-commit",
+			"hook.memstate-index.command": "git reset -q -- .memstate",
 		} {
 			if got := r.gitOut(t, "config", "--local", "--get-all", key); got != want {
 				t.Errorf("%s:\n got %q\nwant %q", key, got, want)
@@ -302,7 +304,7 @@ func TestInitHooksWritesTheGitConfig(t *testing.T) {
 		}
 	}
 	check("")
-	// git runs the two hooks for their events.
+	// git runs the hooks for their events.
 	if got := r.gitOut(t, "hook", "list", "post-checkout"); !strings.Contains(got, hookLoadName) {
 		t.Fatalf("git hook list post-checkout: %q", got)
 	}
@@ -324,7 +326,7 @@ func TestInitHooksOnAGitWithoutConfigHooks(t *testing.T) {
 	gitHookNames = func(string, string) ([]string, error) { return nil, os.ErrNotExist }
 	t.Cleanup(func() { gitHookNames = prev })
 	code, _, errText := runCLIErr(t, "init", "--hooks")
-	if code != 1 || !strings.Contains(errText, "save --git-hook") || !strings.Contains(errText, "load --git-hook") {
+	if code != 1 || !strings.Contains(errText, "save --git-hook") || !strings.Contains(errText, "load --git-hook") || !strings.Contains(errText, "git reset -q -- .memstate") {
 		t.Fatalf("init --hooks: exit %d, %q", code, errText)
 	}
 	out, err := exec.Command("git", "-C", filepath.Dir(r.root), "config", "--local", "--get-regexp", `^hook\.`).CombinedOutput()
@@ -378,6 +380,54 @@ func TestSaveGitHookStagesTheDirectory(t *testing.T) {
 	}
 	if staged := ignored.gitOut(t, "diff", "--cached", "--name-only"); staged != "" {
 		t.Fatalf("an ignored directory was staged: %q", staged)
+	}
+}
+
+// TestPathCommitLeavesTheIndexClean runs the hooks of init in a real git.
+// git commit <path> gives the pre-commit hook a temporary index, so the
+// memory file that the hook stages goes into the commit and not into the
+// index of the clone. The post-commit hook must correct the index.
+func TestPathCommitLeavesTheIndexClean(t *testing.T) {
+	bin := buildDaemon(t)
+	r := useMemRepo(t, "path-commit-repo")
+	// The hooks run the binary, which must not read the settings of the
+	// developer.
+	t.Setenv("MEMSTATE_CONFIG", "off")
+	for _, name := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
+		t.Setenv(name, "test")
+	}
+	for _, name := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(name, "test@example.invalid")
+	}
+	prev := hookExecutable
+	hookExecutable = func() (string, error) { return bin, nil }
+	t.Cleanup(func() { hookExecutable = prev })
+
+	seedMemory(t, r.db, "path_commit_repo", "notes.a", "first")
+	code, out, errText := runCLIErr(t, "init", "--hooks")
+	if code == 1 && strings.Contains(errText, "does not run hooks from its config") {
+		t.Skip("this git has no config hooks")
+	}
+	if code != 0 {
+		t.Fatalf("init --hooks: exit %d\n%s\n%s", code, out, errText)
+	}
+	readme := filepath.Join(filepath.Dir(r.root), "README.md")
+	if err := os.WriteFile(readme, []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.gitOut(t, "add", "README.md")
+	r.gitOut(t, "commit", "-q", "-m", "first")
+
+	seedMemory(t, r.db, "path_commit_repo", "notes.b", "second")
+	if err := os.WriteFile(readme, []byte("a\nb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.gitOut(t, "commit", "-q", "README.md", "-m", "path commit")
+	if files := r.gitOut(t, "show", "--name-only", "--format=", "HEAD"); !strings.Contains(files, ".memstate/notes/b.md") {
+		t.Fatalf("the commit does not hold the new memory file:\n%s", files)
+	}
+	if status := r.gitOut(t, "status", "--porcelain"); status != "" {
+		t.Fatalf("git status after a path commit:\n%s", status)
 	}
 }
 

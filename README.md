@@ -950,18 +950,20 @@ the newest one counts, and each machine removes its older file at its next
 save. The marker file holds the option, so each machine follows it. The
 option is set when the directory is made.
 
-`memstate init --hooks` lets git move the memories. It adds two hooks to
+`memstate init --hooks` lets git move the memories. It adds three hooks to
 the local git config of this clone:
 
 | Hook | Git event | What it does |
 |---|---|---|
 | `memstate-save` | `pre-commit` | `memstate save`, then `git add .memstate`, so that the commit holds the memories of that moment. It does not stage a directory that git ignores. |
 | `memstate-load` | `post-merge`, `post-checkout`, `post-rewrite` | `memstate load`, after a pull, a merge, a branch change and a rebase. |
+| `memstate-index` | `post-commit` | `git reset -q -- .memstate`. `git commit <path>` gives the save hook a temporary index, so the memory files go into the commit and not into the index. This hook puts them into the index too. After each other commit it changes nothing. |
 
 ```bash
 git config --local --get-regexp '^hook\.memstate'        # show the hooks
 git config --local --remove-section hook.memstate-save   # remove them
 git config --local --remove-section hook.memstate-load
+git config --local --remove-section hook.memstate-index
 ```
 
 - `init` writes no hook file. A hook manager, a global `core.hooksPath` and
@@ -970,7 +972,7 @@ git config --local --remove-section hook.memstate-load
   one time in each clone. Without `--hooks`, nothing runs by itself.
 - The hooks need a git that runs hooks from its config (`git hook list`;
   tested with git 2.56). On an older git, `init --hooks` adds nothing and
-  prints the two commands, which you can call from hooks of your own.
+  prints the three commands, which you can call from hooks of your own.
 - A hook never stops git. When it cannot do its work, it prints the reason
   and git continues. It prints nothing when no memory changed.
 - A hook does not make a project. In a work tree or a clone with another
@@ -997,10 +999,6 @@ Limits:
 - A file with `deleted: true` stays in the directory. A purge
   (`memstate ui`, `X`) removes the file of this machine at the next save,
   but git history keeps the text.
-- With the hooks, `git commit <path>` puts a new memory file into the
-  commit, but git does not put it into the index. `git status` then shows
-  the file as deleted and as untracked. The next commit that runs the hook
-  corrects the index, and `git add .memstate` does too.
 - A machine whose daemon runs on another machine (`MEMSTATE_ADDR`) has no
   local store, so the three verbs do nothing useful there.
 - `load` puts the text of a repository into your store, and the recall hook

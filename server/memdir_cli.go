@@ -305,9 +305,18 @@ func printNames(w io.Writer, label string, names []string) {
 // a hook manager and a global core.hooksPath stay as they are, and the
 // hooks of another tool still run.
 const (
-	hookSaveName = "memstate-save"
-	hookLoadName = "memstate-load"
+	hookSaveName  = "memstate-save"
+	hookLoadName  = "memstate-load"
+	hookIndexName = "memstate-index"
 )
+
+// hookIndexCommand runs after each commit. git commit <path> gives the
+// pre-commit hook a temporary index, so the memory files that the save hook
+// stages go into the commit and not into the index of the clone. git status
+// then shows them as deleted and as untracked. The reset sets the index
+// entries of the memory directory to those of the commit. After each other
+// commit the two are equal, and the reset changes nothing.
+const hookIndexCommand = "git reset -q -- " + memDirName
 
 // hookLoadEvents are the events after which the files of the work tree can
 // differ from the store: a merge, a branch change, and a rebase (which ends
@@ -360,7 +369,7 @@ func hookCommand(exe, verb string, o cliOpts) (string, error) {
 	return strings.Join(parts, " "), nil
 }
 
-// initGitHooks adds the two hooks to the local config of the clone and
+// initGitHooks adds the three hooks to the local config of the clone and
 // reports them. On a git that does not run config hooks it removes the
 // entries again and prints the commands, so that the user can call them
 // from a hook of their own.
@@ -400,20 +409,27 @@ func initGitHooks(repo string, o cliOpts) int {
 	if err := set(hookLoadName, loadCmd, hookLoadEvents); err != nil {
 		return cliFail("%v", err)
 	}
+	if err := set(hookIndexName, hookIndexCommand, []string{"post-commit"}); err != nil {
+		return cliFail("%v", err)
+	}
+	loadEvents := strings.Join(hookLoadEvents, ", ")
 	if names, err := gitHookNames(repo, "pre-commit"); err != nil || !slices.Contains(names, hookSaveName) {
-		_ = gitConfigLocal(repo, "--remove-section", "hook."+hookSaveName)
-		_ = gitConfigLocal(repo, "--remove-section", "hook."+hookLoadName)
+		for _, name := range []string{hookSaveName, hookLoadName, hookIndexName} {
+			_ = gitConfigLocal(repo, "--remove-section", "hook."+name)
+		}
 		fmt.Fprintf(cliErr, "memstate: this git does not run hooks from its config, so no hook was added.\n"+
 			"To get the same result, call these commands from hooks of your own:\n"+
-			"  pre-commit:                              %s\n"+
-			"  %s:  %s\n", saveCmd, strings.Join(hookLoadEvents, ", "), loadCmd)
+			"  %-41s %s\n  %-41s %s\n  %-41s %s\n",
+			"pre-commit:", saveCmd, loadEvents+":", loadCmd, "post-commit:", hookIndexCommand)
 		return 1
 	}
 	fmt.Fprintf(cliOut, "\ngit hooks of this clone (local git config, no hook file):\n"+
-		"  pre-commit:                              memstate save, then git add %s/ (not when git ignores it)\n"+
-		"  %s:  memstate load\n"+
-		"To remove them: git config --local --remove-section hook.%s; git config --local --remove-section hook.%s\n",
-		memDirName, strings.Join(hookLoadEvents, ", "), hookSaveName, hookLoadName)
+		"  %-41s memstate save, then git add %s/ (not when git ignores it)\n"+
+		"  %-41s memstate load\n"+
+		"  %-41s %s (the index of git commit <path> then holds the memory files of the commit)\n"+
+		"To remove them: git config --local --remove-section hook.%s (and hook.%s, hook.%s)\n",
+		"pre-commit:", memDirName, loadEvents+":", "post-commit:", hookIndexCommand,
+		hookSaveName, hookLoadName, hookIndexName)
 	return 0
 }
 
