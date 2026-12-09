@@ -146,6 +146,7 @@ _memstate() {
         'init:make the memory directory .memstate/ of this repository'
         'save:write the memories of the project to .memstate/'
         'load:merge .memstate/ into the store'
+        'gitignore:add .memstate/ to the global ignore file of git'
         'projects:live projects with memory counts'
         'status:daemon health'
         'config:settings, their sources, and the running daemon'
@@ -210,6 +211,8 @@ _memstate() {
             '--force[each file wins, also over a newer version in the store]' \
             '--project=[a project other than the one of this repository]:project:_memstate_projects' \
             '--db=[SQLite file]:SQLite file:_files' && ret=0 ;;
+        gitignore)
+          _arguments '--ask[ask first, and only in a terminal]' && ret=0 ;;
         projects)
           _arguments '--db=[SQLite file]:SQLite file:_files' && ret=0 ;;
         status)

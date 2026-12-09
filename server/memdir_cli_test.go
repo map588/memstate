@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -29,8 +31,14 @@ func useMemRepo(t *testing.T, name string) *memRepo {
 	// The git commands of the test and of the verbs must not read the
 	// config of the developer: a global core.hooksPath or an ignore file
 	// changes them.
+	// The default global ignore file (~/.config/git/ignore) is read without
+	// a config entry, so the config names an empty one.
 	empty := filepath.Join(t.TempDir(), "gitconfig")
-	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+	noIgnore := filepath.Join(t.TempDir(), "ignore")
+	if err := os.WriteFile(noIgnore, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(empty, []byte("[core]\n\texcludesFile = "+filepath.ToSlash(noIgnore)+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", empty)
@@ -508,5 +516,227 @@ func TestGitHookModeNeverStopsGit(t *testing.T) {
 	}
 	if staged := r.gitOut(t, "diff", "--cached", "--name-only"); staged != "" {
 		t.Fatalf("a failed save staged files: %q", staged)
+	}
+}
+
+// useGitHome gives git a new home directory with no config and no ignore
+// file, and gives its path.
+func useGitHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "") // the test then restores the value
+	if err := os.Unsetenv("XDG_CONFIG_HOME"); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(home, ".gitconfig")
+	if err := os.WriteFile(config, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	return home
+}
+
+func readText(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+const ignoreLines = "# memstate: a repository shares .memstate/ only when its .gitignore has !.memstate/\n.memstate/\n"
+
+func TestGitignoreVerb(t *testing.T) {
+	home := useGitHome(t)
+	prev := promptTerminal
+	t.Cleanup(func() { promptTerminal = prev })
+	promptTerminal = func() bool { return false }
+	def := filepath.Join(home, ".config", "git", "ignore")
+
+	// Without a terminal, --ask changes nothing and says how to make the change.
+	code, out := runCLI(t, "gitignore", "--ask")
+	if code != 0 || !strings.Contains(out, "run: memstate gitignore") {
+		t.Fatalf("--ask without a terminal: exit %d, %q", code, out)
+	}
+	if _, err := os.Stat(def); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("--ask without a terminal made %s: %v", def, err)
+	}
+
+	// The default file of git gets the line, and git then ignores the directory.
+	code, out = runCLI(t, "gitignore")
+	if code != 0 || !strings.Contains(out, "Added .memstate/ to "+def) {
+		t.Fatalf("gitignore: exit %d, %q", code, out)
+	}
+	if got := readText(t, def); got != ignoreLines {
+		t.Fatalf("%s:\n%q\nwant\n%q", def, got, ignoreLines)
+	}
+	// A second run, with or without --ask, changes nothing.
+	for _, args := range [][]string{{"gitignore"}, {"gitignore", "--ask"}} {
+		code, out = runCLI(t, args...)
+		if code != 0 || !strings.Contains(out, "already") {
+			t.Fatalf("%v again: exit %d, %q", args, code, out)
+		}
+	}
+	if got := readText(t, def); got != ignoreLines {
+		t.Fatalf("a second run changed %s:\n%q", def, got)
+	}
+
+	// A repository opts in with a rule of its own, which overrides the
+	// global rule.
+	repo := filepath.Join(t.TempDir(), "repo")
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.Mkdir(filepath.Join(repo, ".memstate"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if rule, err := memDirIgnoreRule(repo); err != nil || rule != def+":2:.memstate/" {
+		t.Fatalf("rule before the opt-in: %q, %v", rule, err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("!.memstate/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rule, err := memDirIgnoreRule(repo); err != nil || rule != "" {
+		t.Fatalf("rule after the opt-in: %q, %v", rule, err)
+	}
+	if ignored, err := memDirIgnored(repo); err != nil || ignored {
+		t.Fatalf("the hook must stage after the opt-in: ignored %v, %v", ignored, err)
+	}
+}
+
+func TestGitignoreAsks(t *testing.T) {
+	prev, prevIn := promptTerminal, cliIn
+	t.Cleanup(func() { promptTerminal, cliIn = prev, prevIn })
+	promptTerminal = func() bool { return true }
+	for _, c := range []struct {
+		answer string
+		write  bool
+	}{{"\n", true}, {"y\n", true}, {"Yes\n", true}, {"n\n", false}, {"no\n", false}, {"", false}} {
+		home := useGitHome(t)
+		def := filepath.Join(home, ".config", "git", "ignore")
+		cliIn = strings.NewReader(c.answer)
+		code, out := runCLI(t, "gitignore", "--ask")
+		if code != 0 || !strings.Contains(out, "Add .memstate/ to the global git ignore file "+def+"?") {
+			t.Fatalf("answer %q: exit %d, %q", c.answer, code, out)
+		}
+		_, err := os.Stat(def)
+		if wrote := err == nil; wrote != c.write {
+			t.Fatalf("answer %q: wrote %v, want %v\n%s", c.answer, wrote, c.write, out)
+		}
+	}
+}
+
+// When git does not read the file that the verb wrote, the verb says so.
+func TestGitignoreChecksWithGit(t *testing.T) {
+	useGitHome(t)
+	other := filepath.Join(t.TempDir(), "not-read-by-git")
+	prev := ignoreFileOfGit
+	ignoreFileOfGit = func() (string, error) { return other, nil }
+	t.Cleanup(func() { ignoreFileOfGit = prev })
+	code, out, errText := runCLIErr(t, "gitignore")
+	if code != 1 || !strings.Contains(errText, "git still does not ignore it") {
+		t.Fatalf("exit %d, %q, %q", code, out, errText)
+	}
+}
+
+func TestGitignoreUsesTheFileOfGit(t *testing.T) {
+	// core.excludesFile names the file, with a "~" that git expands. The
+	// file has no line end at its end.
+	home := useGitHome(t)
+	if out, err := exec.Command("git", "config", "--global", "core.excludesFile", "~/my-ignore").CombinedOutput(); err != nil {
+		t.Fatalf("git config: %v\n%s", err, out)
+	}
+	custom := filepath.Join(home, "my-ignore")
+	if err := os.WriteFile(custom, []byte("*.log"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runCLI(t, "gitignore"); code != 0 {
+		t.Fatalf("gitignore with core.excludesFile: exit %d, %q", code, out)
+	}
+	if got := readText(t, custom); got != "*.log\n"+ignoreLines {
+		t.Fatalf("%s:\n%q", custom, got)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "git", "ignore")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the default file must stay absent: %v", err)
+	}
+
+	// XDG_CONFIG_HOME names the directory of the default file.
+	useGitHome(t)
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	if code, out := runCLI(t, "gitignore"); code != 0 {
+		t.Fatalf("gitignore with XDG_CONFIG_HOME: exit %d, %q", code, out)
+	}
+	if got := readText(t, filepath.Join(xdg, "git", "ignore")); got != ignoreLines {
+		t.Fatalf("XDG file: %q", got)
+	}
+
+	// A rule in another form counts: the file does not change.
+	home = useGitHome(t)
+	def := filepath.Join(home, ".config", "git", "ignore")
+	if err := os.MkdirAll(filepath.Dir(def), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(def, []byte(".memstate\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runCLI(t, "gitignore"); code != 0 || !strings.Contains(out, "already") {
+		t.Fatalf("an existing rule: exit %d, %q", code, out)
+	}
+	if got := readText(t, def); got != ".memstate\n" {
+		t.Fatalf("an existing rule changed the file: %q", got)
+	}
+
+	// A file that is a link stays a link (a dotfile manager makes such links).
+	if runtime.GOOS == "windows" {
+		return
+	}
+	home = useGitHome(t)
+	target := filepath.Join(t.TempDir(), "dotfiles-ignore")
+	if err := os.WriteFile(target, []byte("*.tmp\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, ".config", "git", "ignore")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runCLI(t, "gitignore"); code != 0 {
+		t.Fatalf("gitignore through a link: exit %d, %q", code, out)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced: %v, %v", fi, err)
+	}
+	if got := readText(t, target); got != "*.tmp\n"+ignoreLines {
+		t.Fatalf("the target of the link: %q", got)
+	}
+}
+
+func TestInitSaysHowToShare(t *testing.T) {
+	useMemRepo(t, "share-repo")
+	code, out := runCLI(t, "init")
+	if code != 0 || !strings.Contains(out, "Commit .memstate/ to share") || !strings.Contains(out, "run: memstate gitignore") {
+		t.Fatalf("init in a repository that does not ignore .memstate/: exit %d\n%s", code, out)
+	}
+	r := useMemRepo(t, "private-repo")
+	gitignore := filepath.Join(filepath.Dir(r.root), ".gitignore")
+	if err := os.WriteFile(gitignore, []byte(".memstate/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out = runCLI(t, "init")
+	if code != 0 || !strings.Contains(out, "git ignores .memstate/ (.gitignore:1:.memstate/)") || !strings.Contains(out, "add the line !.memstate/") {
+		t.Fatalf("init in a repository that ignores .memstate/: exit %d\n%s", code, out)
+	}
+	// The opt-in line makes the directory shared again.
+	if err := os.WriteFile(gitignore, []byte(".memstate/\n!.memstate/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out = runCLI(t, "init"); code != 0 || !strings.Contains(out, "Commit .memstate/ to share") {
+		t.Fatalf("init after the opt-in: exit %d\n%s", code, out)
 	}
 }

@@ -917,6 +917,27 @@ change `.gitignore`. A committed directory shows each memory of the project
 to each person who can read the repository. Read the files before the first
 commit to a public repository.
 
+To keep the memories on each machine by default, and share them only in
+the repositories that you select, run `memstate gitignore` one time on
+each machine. The install script asks for it.
+
+```bash
+memstate gitignore                 # add .memstate/ to the global ignore file of git
+echo '!.memstate/' >> .gitignore   # in a repository that shares its memories; commit this line
+```
+
+`memstate gitignore` adds `.memstate/` to the file that git reads as its
+global ignore file (`core.excludesFile`, else `~/.config/git/ignore`).
+Then it asks git if the rule works. A line in the `.gitignore` of a
+repository overrides a global rule, so `!.memstate/` makes that repository
+share its memories. The line is in the repository, so each clone on each
+machine shares them too. `memstate init` tells you which case applies to
+the repository. The hooks do not stage a directory that git ignores.
+
+A repository that becomes public later, or a fork of it, shows each memory
+that was ever committed. Git history keeps the files after you delete the
+directory.
+
 The store stays the place where memstate searches. The files are a copy for
 git, and the three verbs open the SQLite file directly, so they need no
 daemon.

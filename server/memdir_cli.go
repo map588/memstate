@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -125,7 +127,18 @@ func cliInit(args []string) int {
 	}
 	fmt.Fprintf(cliOut, "\nmemory directory: %s (%s)\n", root, layout)
 	fmt.Fprintf(cliOut, "It holds the text of each memory of the project %s.\n", project)
-	fmt.Fprintf(cliOut, "Commit %s/ to share the memories through git, or add it to .gitignore to keep them on this machine.\n", memDirName)
+	switch rule, err := memDirIgnoreRule(filepath.Dir(root)); {
+	case err != nil:
+		fmt.Fprintf(cliErr, "memstate: %v\n", err)
+	case rule != "":
+		fmt.Fprintf(cliOut, "git ignores %s/ (%s), so the memories stay on this machine.\n"+
+			"To share them through git, add the line !%s/ to the .gitignore of this repository and commit it.\n",
+			memDirName, rule, memDirName)
+	default:
+		fmt.Fprintf(cliOut, "Commit %s/ to share the memories through git, or add it to .gitignore to keep them on this machine.\n"+
+			"To keep the memory directory of each repository on this machine until the repository opts in, run: memstate gitignore\n",
+			memDirName)
+	}
 	if *hooks {
 		return initGitHooks(filepath.Dir(root), *o)
 	}
@@ -438,17 +451,207 @@ func initGitHooks(repo string, o cliOpts) int {
 // then keeps the memories on this machine.
 func stageMemDir(root string) error {
 	repo := filepath.Dir(root)
-	err := exec.Command("git", "-C", repo, "check-ignore", "-q", memDirName).Run()
-	if err == nil {
-		return nil
-	}
-	// Exit code 1 says "not ignored". Each other result is a failure.
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		return fmt.Errorf("git check-ignore: %w", err)
+	ignored, err := memDirIgnored(repo)
+	if err != nil || ignored {
+		return err
 	}
 	if out, err := exec.Command("git", "-C", repo, "add", "-A", "--", memDirName).CombinedOutput(); err != nil {
 		return fmt.Errorf("git add %s: %v: %s", memDirName, err, bytes.TrimSpace(out))
 	}
 	return nil
+}
+
+// memDirIgnored reports whether git ignores the memory directory of the
+// repository at repo.
+func memDirIgnored(repo string) (bool, error) {
+	err := exec.Command("git", "-C", repo, "check-ignore", "-q", memDirName).Run()
+	if err == nil {
+		return true, nil
+	}
+	// Exit code 1 says "not ignored". Each other result is a failure.
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		return false, fmt.Errorf("git check-ignore: %w", err)
+	}
+	return false, nil
+}
+
+// memDirIgnoreRule gives the rule that makes git ignore the memory
+// directory of the repository at repo, as "<file>:<line>:<pattern>", or ""
+// when git does not ignore it. The verdict comes from memDirIgnored,
+// because "check-ignore -v" also names a "!" rule that un-ignores the path.
+func memDirIgnoreRule(repo string) (string, error) {
+	ignored, err := memDirIgnored(repo)
+	if err != nil || !ignored {
+		return "", err
+	}
+	out, err := exec.Command("git", "-C", repo, "check-ignore", "-v", memDirName).Output()
+	if err != nil {
+		return "", fmt.Errorf("git check-ignore -v: %w", err)
+	}
+	rule, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\t")
+	return rule, nil
+}
+
+// ---------- global ignore ----------
+
+// memDirIgnoreLine is the line that "memstate gitignore" adds to the global
+// ignore file of git. A repository then shares its memory directory only
+// when its own .gitignore has the line "!.memstate/", because a rule of the
+// repository overrides a global rule.
+const memDirIgnoreLine = memDirName + "/"
+
+// promptTerminal reports whether the user can answer a prompt. Tests
+// replace it.
+var promptTerminal = stdinIsTerminal
+
+// ignoreFileOfGit gives the global ignore file of git. Tests replace it.
+var ignoreFileOfGit = globalIgnoreFile
+
+// gitConfigPath gives the value of key in one config scope (--global or
+// --system) as a path that git expanded, or "" when that scope does not set
+// the key.
+func gitConfigPath(scope, key string) (string, error) {
+	out, err := exec.Command("git", "config", scope, "--type=path", "--get", key).Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("git config %s --get %s: %w", scope, key, err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// globalIgnoreFile gives the file that git reads as its global ignore file:
+// core.excludesFile of the global or the system config, else the default
+// of git, $XDG_CONFIG_HOME/git/ignore or ~/.config/git/ignore. The scopes
+// are read one by one, because the value of one repository is not global.
+// Git expands the "~" of the default itself, so the path uses the home
+// directory of git, which on Windows can differ from the one of Go.
+func globalIgnoreFile() (string, error) {
+	for _, scope := range []string{"--global", "--system"} {
+		if path, err := gitConfigPath(scope, "core.excludesFile"); err != nil || path != "" {
+			return path, err
+		}
+	}
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		return filepath.Join(xdg, "git", "ignore"), nil
+	}
+	out, err := exec.Command("git", "-c", "memstate.ignorefile=~/.config/git/ignore",
+		"config", "--type=path", "--get", "memstate.ignorefile").Output()
+	if err != nil {
+		return "", fmt.Errorf("git config: cannot expand ~/.config/git/ignore: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// globalMemDirIgnoreRule gives the rule that makes git ignore the memory
+// directory in a repository that has no rule of its own, or "". It asks
+// git in a new repository in a temporary directory, so the answer holds
+// each global rule in each form, and no guess about the file of git.
+func globalMemDirIgnoreRule() (string, error) {
+	dir, err := os.MkdirTemp("", "memstate-ignore-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		return "", fmt.Errorf("git init: %v: %s", err, bytes.TrimSpace(out))
+	}
+	if err := os.Mkdir(filepath.Join(dir, memDirName), 0o755); err != nil {
+		return "", err
+	}
+	return memDirIgnoreRule(dir)
+}
+
+// appendIgnoreLine adds memDirIgnoreLine to the ignore file at path. It
+// appends, so that a file that is a link stays a link and the other lines
+// stay as they are. It adds a line end first when the file has none at its
+// end.
+func appendIgnoreLine(path string) error {
+	old, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	text := "# memstate: a repository shares " + memDirIgnoreLine + " only when its .gitignore has !" + memDirIgnoreLine + "\n" +
+		memDirIgnoreLine + "\n"
+	if len(old) > 0 && old[len(old)-1] != '\n' {
+		text = "\n" + text
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(text); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// cliGitignore adds .memstate/ to the global ignore file of git. Each
+// repository then keeps its memory directory on this machine until the
+// repository opts in. --ask asks first, and only in a terminal; without one
+// it only says how to make the change. The install scripts call it so.
+func cliGitignore(args []string) int {
+	flags := flag.NewFlagSet("gitignore", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	ask := flags.Bool("ask", false, "ask before the change; without a terminal, only say how to make it")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+		return cliUsage("gitignore [--ask]")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		if *ask {
+			fmt.Fprintln(cliOut, "memstate gitignore: git is not installed, so there is nothing to ignore.")
+			return 0
+		}
+		return cliFail("git is not installed")
+	}
+	rule, err := globalMemDirIgnoreRule()
+	if err != nil {
+		return cliFail("%v", err)
+	}
+	if rule != "" {
+		fmt.Fprintf(cliOut, "git ignores %s in each repository already (%s).\n", memDirIgnoreLine, rule)
+		return 0
+	}
+	path, err := ignoreFileOfGit()
+	if err != nil {
+		return cliFail("%v", err)
+	}
+	if *ask {
+		if !promptTerminal() {
+			fmt.Fprintf(cliOut, "git does not ignore %s, so a repository with memstate hooks commits its memories.\n"+
+				"To keep each memory directory on this machine until a repository opts in, run: memstate gitignore\n", memDirIgnoreLine)
+			return 0
+		}
+		fmt.Fprintf(cliOut, "Add %s to the global git ignore file %s?\n"+
+			"Each repository then keeps its memories on this machine until its .gitignore has the line !%s [Y/n] ",
+			memDirIgnoreLine, path, memDirIgnoreLine)
+		answer, err := bufio.NewReader(cliIn).ReadString('\n')
+		a := strings.ToLower(strings.TrimSpace(answer))
+		// End of input with no answer is no answer: no change.
+		if (err != nil && answer == "") || (a != "" && a != "y" && a != "yes") {
+			fmt.Fprintln(cliOut, "No change. To make it later, run: memstate gitignore")
+			return 0
+		}
+	}
+	if err := appendIgnoreLine(path); err != nil {
+		return cliFail("%v", err)
+	}
+	// Ask git again: the file that git reads must now hold the rule.
+	if rule, err = globalMemDirIgnoreRule(); err != nil {
+		return cliFail("%v", err)
+	}
+	if rule == "" {
+		return cliFail("added %s to %s, but git still does not ignore it. Add the line to the global ignore file of git (git config --global core.excludesFile)", memDirIgnoreLine, path)
+	}
+	fmt.Fprintf(cliOut, "Added %s to %s.\n"+
+		"A repository now shares its memories through git only when its .gitignore has the line !%s\n",
+		memDirIgnoreLine, path, memDirIgnoreLine)
+	return 0
 }

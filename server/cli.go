@@ -166,6 +166,10 @@ init, save and load open the SQLite file directly and need no daemon.
                                            import; the newest version wins (--force:
                                            the files win); this machine makes its own
                                            vectors
+  memstate gitignore [--ask]               add .memstate/ to the global ignore file of
+                                           git: each repository then keeps its memories
+                                           on this machine until its .gitignore has the
+                                           line !.memstate/ (--ask: ask first)
   memstate projects                       live projects with memory counts
   memstate status   [--addr HOST:PORT]     daemon health
   memstate config   [set KEY VALUE|unset KEY|path]
@@ -216,6 +220,8 @@ func cmdCLI(args []string) int {
 		return cliSave(rest)
 	case "load":
 		return cliLoad(rest)
+	case "gitignore":
+		return cliGitignore(rest)
 	case "projects":
 		return cmdProjects(rest)
 	case "status":
