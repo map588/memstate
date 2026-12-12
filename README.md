@@ -76,8 +76,14 @@ curl -fsSL https://raw.githubusercontent.com/map588/memstate/main/install.sh | M
 $env:MEMSTATE_INSTALL_SKILL = '1'; irm https://raw.githubusercontent.com/map588/memstate/main/install.ps1 | iex
 ```
 
-To update, run the script again. It replaces the daemon and the proxy
-together. `memstated upgrade` replaces only the daemon.
+To update, run `memstated upgrade` or run the script again. Both
+replace the daemon and the proxy. `memstated upgrade` checks the two
+apart: it also replaces a proxy that an older upgrade left behind. A
+running MCP session keeps its old proxy until it restarts. The skills
+and hooks in `~/.claude` are copies, so only the script with
+`MEMSTATE_INSTALL_SKILL=1` refreshes them. With `make install` the
+proxy is an npm link to the checkout, and `memstated upgrade` replaces
+only the daemon.
 
 Each release has a `SHA256SUMS` file. The install scripts and
 `memstated upgrade` check every download against it before they run or

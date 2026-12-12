@@ -163,13 +163,6 @@ func cmdUpgrade(args []string) int {
 		return fail(err)
 	}
 	latest := strings.TrimPrefix(rel.TagName, "v")
-	if !versionNewer(latest, healthVersion) {
-		fmt.Printf("already up to date (running v%s, latest release %s)\n",
-			healthVersion, rel.TagName)
-		return 0
-	}
-
-	want := releaseAssetName()
 
 	exePath, err := os.Executable()
 	if err != nil {
@@ -180,14 +173,45 @@ func cmdUpgrade(args []string) int {
 	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
 		exePath = resolved
 	}
-
-	fmt.Printf("downloading %s %s → %s\n", rel.TagName, want, exePath)
-	tmp := exePath + ".download"
-	if err := downloadRelease(rel, want, tmp); err != nil {
-		return fail(err)
+	root := installRoot(exePath)
+	proxyVer := ""
+	if root != "" {
+		proxyVer = proxyVersion(root)
 	}
-	defer os.Remove(tmp) // no-op after the rename succeeds
-	fmt.Printf("checksum matches %s\n", checksumAsset)
+	daemonOld, proxyOld := upgradeTargets(latest, healthVersion, proxyVer, root != "")
+	if !daemonOld && !proxyOld {
+		fmt.Printf("already up to date (running v%s, latest release %s)\n",
+			healthVersion, rel.TagName)
+		return 0
+	}
+
+	// Download and check the daemon before the proxy changes, so that a
+	// failed download leaves both parts as they were.
+	want := releaseAssetName()
+	tmp := exePath + ".download"
+	if daemonOld {
+		fmt.Printf("downloading %s %s → %s\n", rel.TagName, want, exePath)
+		if err := downloadRelease(rel, want, tmp); err != nil {
+			return fail(err)
+		}
+		defer os.Remove(tmp) // no-op after the rename succeeds
+		fmt.Printf("checksum matches %s\n", checksumAsset)
+	}
+
+	if proxyOld {
+		fmt.Printf("upgrading the MCP proxy in %s (v%s → %s)\n", root, proxyVer, rel.TagName)
+		if err := upgradeProxy(rel, root); err != nil {
+			return fail(err)
+		}
+		fmt.Println("proxy upgraded: running MCP sessions keep the old proxy until they restart")
+		fmt.Println("the skills and hooks in ~/.claude are copies: run the install script with MEMSTATE_INSTALL_SKILL=1 to refresh them")
+	} else if root == "" && daemonOld {
+		fmt.Println("the MCP proxy is not part of this install (no install root next to the binary): update it from its own source")
+	}
+	if !daemonOld {
+		fmt.Printf("daemon already v%s\n", healthVersion)
+		return 0
+	}
 
 	restartAddr := *addr
 	if restartAddr == "" {
