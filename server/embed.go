@@ -209,10 +209,13 @@ func (e *Embedder) EmbedDocument(ctx context.Context, text string) ([]float32, e
 
 // contextOverflow reports whether an embedding server rejected the input
 // because it is longer than the model's context. Ollama says the input
-// "exceeds the context length"; the llama.cpp server says it "is too large
-// to process".
+// "exceeds the context length". The llama.cpp server says that it "is too
+// large to process" (over the batch size), and from build b11146 that the
+// request "exceeds the available context size" (over the context window).
 func contextOverflow(msg string) bool {
-	return strings.Contains(msg, "context length") || strings.Contains(msg, "too large to process")
+	return strings.Contains(msg, "context length") ||
+		strings.Contains(msg, "too large to process") ||
+		strings.Contains(msg, "exceeds the available context size")
 }
 
 // EmbedQuery embeds a search query (the "query" side of retrieval).

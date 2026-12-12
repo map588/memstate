@@ -143,7 +143,7 @@ func TestEmbedStatusReport(t *testing.T) {
 		"3/3", "100%",
 		"  other",
 		"1/3", " 33%",
-		"1 over the 5.9 KB embed cap",
+		"1 over the " + humanBytes(embedMaxBytes) + " embed cap",
 		"pairwise cosine, 3 vectors, 3 pairs",
 		"nearest neighbour",
 		"probe      ",

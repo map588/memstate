@@ -529,6 +529,22 @@ func TestEmbedDocumentHalvesOnContextOverflow(t *testing.T) {
 // input is appended to accepted.
 func mockOpenAI(t *testing.T, maxBytes int, accepted *[]string) *httptest.Server {
 	t.Helper()
+	return mockOpenAIOverflow(t, maxBytes, 500, llamaBatchOverflow, accepted)
+}
+
+// Two errors of the llama.cpp server for an input that is too long. The
+// first is for input over the physical batch size. The second is for input
+// over the context window (build b11146 and later; the text is from a live
+// server on 2026-12-12).
+const (
+	llamaBatchOverflow   = `{"error":{"code":500,"message":"input (2206 tokens) is too large to process. increase the physical batch size (current batch size: 512)","type":"server_error"}}`
+	llamaContextOverflow = `{"error":{"code":400,"message":"request (20002 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":20002,"n_ctx":8192}}`
+)
+
+// mockOpenAIOverflow is mockOpenAI with the status and the body that it
+// sends for an input longer than maxBytes.
+func mockOpenAIOverflow(t *testing.T, maxBytes, status int, body string, accepted *[]string) *httptest.Server {
+	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/v1/embeddings" {
 			http.NotFound(w, r)
@@ -537,8 +553,8 @@ func mockOpenAI(t *testing.T, maxBytes int, accepted *[]string) *httptest.Server
 		var in struct{ Model, Input string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		if maxBytes > 0 && len(in.Input) > maxBytes {
-			w.WriteHeader(500)
-			_, _ = w.Write([]byte(`{"error":{"code":500,"message":"input (2206 tokens) is too large to process. increase the physical batch size (current batch size: 512)","type":"server_error"}}`))
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
 			return
 		}
 		*accepted = append(*accepted, in.Input)
@@ -569,20 +585,32 @@ func TestEmbedOpenAICompatibleAPI(t *testing.T) {
 }
 
 func TestEmbedDocumentHalvesOnLlamaCppOverflow(t *testing.T) {
-	// The llama.cpp server rejects input over its batch size with "is too
-	// large to process", not Ollama's "context length". EmbedDocument must
-	// halve and retry for that message too.
-	var accepted []string
-	srv := mockOpenAI(t, 1000, &accepted)
-	defer srv.Close()
-	e := &Embedder{URL: srv.URL + "/v1", Model: "mock", Client: &http.Client{Timeout: 2 * time.Second}}
-	big := strings.Repeat("dense-token-text ", 500) // 8500 bytes
-	vec, err := e.EmbedDocument(context.Background(), big)
-	if err != nil || len(vec) != 2 {
-		t.Fatalf("embed should succeed after halving: vec=%v err=%v", vec, err)
-	}
-	if len(accepted) != 1 || len(accepted[0]) > 1000 {
-		t.Fatalf("want one accepted input under 1000 bytes, got %d: %q", len(accepted), accepted)
+	// The llama.cpp server rejects a long input with "is too large to
+	// process" (batch size) or "exceeds the available context size"
+	// (context window), not with Ollama's "context length". EmbedDocument
+	// must halve and retry for each of these messages.
+	for _, c := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"batch size", 500, llamaBatchOverflow},
+		{"context size", 400, llamaContextOverflow},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var accepted []string
+			srv := mockOpenAIOverflow(t, 1000, c.status, c.body, &accepted)
+			defer srv.Close()
+			e := &Embedder{URL: srv.URL + "/v1", Model: "mock", Client: &http.Client{Timeout: 2 * time.Second}}
+			big := strings.Repeat("dense-token-text ", 500) // 8500 bytes
+			vec, err := e.EmbedDocument(context.Background(), big)
+			if err != nil || len(vec) != 2 {
+				t.Fatalf("embed should succeed after halving: vec=%v err=%v", vec, err)
+			}
+			if len(accepted) != 1 || len(accepted[0]) > 1000 {
+				t.Fatalf("want one accepted input under 1000 bytes, got %d: %q", len(accepted), accepted)
+			}
+		})
 	}
 }
 
