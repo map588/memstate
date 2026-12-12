@@ -1096,6 +1096,30 @@ async function main() {
         await rc.close();
       }
     }
+    // A linked worktree belongs to the project of its main repository, in
+    // the proxy and in the scripts. Before 2026-12-12 each worktree got a
+    // project named after its own directory.
+    {
+      const wtMain = path.join(tmp, "wt_main");
+      const wtDir = path.join(tmp, "wt_feature");
+      fs.mkdirSync(wtMain);
+      const git = (...args) => execFileSync("git", ["-C", wtMain, "-c", "core.hooksPath=", ...args], { stdio: "ignore" });
+      git("init", "-q");
+      git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first");
+      git("worktree", "add", "-q", wtDir);
+      await withProxy(env, wtDir, async (w) => {
+        const f = await call(w, "memstate_get", {});
+        check("worktree: the default project is the main repository's",
+          !f.isError && f.data.project_id === "wt_main",
+          JSON.stringify(f));
+      });
+      const wtPy = process.platform === "win32" ? "python" : "python3";
+      const wtSet = path.resolve(__dirname, "..", "skill", "scripts", "memstate_set.py");
+      const ws = spawnSync(wtPy, [wtSet, "--keypath", "notes.worktree", "--value", "v"], { cwd: wtDir, env, encoding: "utf8" });
+      check("worktree (python): a write lands in the main repository's project",
+        ws.status === 0 && ws.stdout.includes("wt_main") && !ws.stdout.includes("wt_feature"),
+        JSON.stringify({ code: ws.status, out: ws.stdout, err: ws.stderr }));
+    }
     // Skipped when the home directory itself is a git repository.
     let homeIsRepo = true;
     try {

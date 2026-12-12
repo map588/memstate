@@ -278,16 +278,38 @@ def emit(call) -> int:
         return 2
 
 
+def common_dir_name(common, top):
+    """The repository name from the common git directory: <repo>/.git for a
+    normal repository, <name>.git or <name> for a bare one, and
+    <super>/.git/modules/<name> for a submodule. Same rule as commonDirName
+    in server/recall.go."""
+    if not common:
+        return Path(top).name
+    p = Path(common.rstrip("/\\"))
+    if p.name == ".git":
+        return p.parent.name
+    return p.name.removesuffix(".git")
+
+
 def _cwd_base():
-    """(name, in_repo): the git top-level directory name when the cwd is
-    inside a repository, else the cwd name."""
+    """(name, in_repo): the name of the main git repository when the cwd is
+    inside a repository, else the cwd name. A linked worktree gets the name
+    of its main repository, from the common git directory."""
     try:
         top = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
             capture_output=True, text=True, timeout=5,
         )
         if top.returncode == 0 and top.stdout.strip():
-            return Path(top.stdout.strip()).name, True
+            root = top.stdout.strip()
+            common = subprocess.run(
+                ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if common.returncode == 0:
+                return common_dir_name(common.stdout.strip(), root), True
+            # git before 2.31: the top-level directory name.
+            return Path(root).name, True
     except Exception:
         pass
     return Path.cwd().name, False

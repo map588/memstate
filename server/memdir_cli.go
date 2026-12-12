@@ -196,9 +196,11 @@ func cliLoad(args []string) int {
 	if !*gitHook {
 		return runLoad(d, store, project, memRun{force: *force})
 	}
-	// A hook must not make a project. "git worktree add" runs the
-	// post-checkout hook in a directory with another name, and a load there
-	// would make a project of that name with a copy of each memory.
+	// A hook must not make a project: a load in a clone that no project
+	// matches yet would make one with a copy of each memory. Before
+	// 2026-12-12 this was also the case for "git worktree add", which runs
+	// the post-checkout hook in a directory with another name; repoName now
+	// gives a worktree the project of its main repository.
 	projects, err := store.ListProjects()
 	if err != nil {
 		return hookError(err)

@@ -65,6 +65,50 @@ func TestDeriveProject(t *testing.T) {
 	}
 }
 
+// A linked worktree belongs to the project of its main repository. Before
+// 2026-12-12 the project came from --show-toplevel, which is the worktree
+// directory, so each worktree got a project of its own.
+func TestDeriveProjectInWorktree(t *testing.T) {
+	r := useMemRepo(t, "Main-Repo")
+	main := filepath.Dir(r.root)
+	if out, err := exec.Command("git", "-C", main, "-c", "user.name=t", "-c", "user.email=t@t",
+		"-c", "core.hooksPath=", "commit", "-q", "--allow-empty", "-m", "first").CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v\n%s", err, out)
+	}
+	wt := filepath.Join(t.TempDir(), "feature-x")
+	if out, err := exec.Command("git", "-C", main, "worktree", "add", "-q", wt).CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v\n%s", err, out)
+	}
+	nested := filepath.Join(wt, "sub")
+	if err := os.Mkdir(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{main, wt, nested} {
+		if got := deriveProject(dir); got != "main_repo" {
+			t.Errorf("deriveProject(%s) = %q, want main_repo", dir, got)
+		}
+	}
+	if block := scopeBlock("main_repo", wt, true, nil); !strings.Contains(block, "the git repository Main-Repo.") {
+		t.Errorf("scope block does not name the main repository:\n%s", block)
+	}
+}
+
+// commonDirName maps the common git directory to the repository name for
+// each layout that git makes.
+func TestCommonDirName(t *testing.T) {
+	for _, c := range []struct{ common, root, want string }{
+		{"/w/app/.git", "/w/app-feature", "app"},             // main checkout or linked worktree
+		{"/w/app.git", "/w/app-feature", "app"},              // worktree of a bare repository
+		{"/w/super/.git/modules/lib", "/w/super/lib", "lib"}, // submodule
+		{"/w/bare", "/w/bare-wt", "bare"},                    // bare repository without .git suffix
+		{"", "/w/app", "app"},                                // no answer: the top-level directory
+	} {
+		if got := commonDirName(c.common, c.root); got != c.want {
+			t.Errorf("commonDirName(%q, %q) = %q, want %q", c.common, c.root, got, c.want)
+		}
+	}
+}
+
 func TestRenderRecall(t *testing.T) {
 	long := strings.Repeat("x", 600)
 	fts, both := []string{"fts"}, []string{"fts", "semantic"}

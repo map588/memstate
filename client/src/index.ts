@@ -132,22 +132,42 @@ let managedChild: ChildProcess | null = null;
 // slugged to lowercase snake_case. One stable id per repo stops callers
 // from inventing near-duplicate ids. Outside a repository the id is a
 // guess, which checkWriteTarget gates; inRepo records which case this is.
+// The repo name comes from the common git directory, so a linked worktree
+// gets the project of its main repository (repoName in server/recall.go).
 function deriveProjectId(dir: string): { id: string; inRepo: boolean } {
   let base = "";
-  try {
-    const top = execSync("git rev-parse --show-toplevel", {
-      cwd: dir,
-      stdio: ["ignore", "pipe", "ignore"],
-    })
+  const git = (args: string) =>
+    execSync(`git ${args}`, { cwd: dir, stdio: ["ignore", "pipe", "ignore"] })
       .toString()
       .trim();
-    if (top) base = path.basename(top);
+  try {
+    const top = git("rev-parse --show-toplevel");
+    if (top) {
+      base = path.basename(top);
+      try {
+        base = commonDirName(git("rev-parse --path-format=absolute --git-common-dir"), top);
+      } catch {
+        /* git before 2.31: keep the top-level directory name */
+      }
+    }
   } catch {
     /* not a git repo */
   }
   const inRepo = base !== "";
   if (!base) base = path.basename(dir);
   return { id: slugName(base), inRepo };
+}
+
+// commonDirName maps the common git directory to the repository name:
+// <repo>/.git for a normal repository, <name>.git or <name> for a bare one,
+// and <super>/.git/modules/<name> for a submodule. Same rule as
+// commonDirName in server/recall.go.
+function commonDirName(common: string, top: string): string {
+  if (!common) return path.basename(top);
+  const clean = common.replace(/[\\/]+$/, "");
+  const base = path.basename(clean);
+  if (base === ".git") return path.basename(path.dirname(clean));
+  return base.endsWith(".git") ? base.slice(0, -4) : base;
 }
 
 // systemDirReason says why dir can name no project: a filesystem root, the

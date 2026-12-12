@@ -198,15 +198,46 @@ func repoRoot(cwd string) (string, bool) {
 	return root, root != ""
 }
 
+// repoName gives the name of the main repository of cwd. In a linked
+// worktree, --show-toplevel names the worktree directory, and before
+// 2026-12-12 each worktree got a project of its own. The common git
+// directory is the same for the main checkout and each of its worktrees.
+// A git before 2.31 does not know --path-format; the name is then the
+// top-level directory, the rule before 2026-12-12.
+func repoName(cwd string) (string, bool) {
+	root, ok := repoRoot(cwd)
+	if !ok {
+		return "", false
+	}
+	out, err := exec.Command("git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	if err != nil {
+		return filepath.Base(root), true
+	}
+	return commonDirName(strings.TrimSpace(string(out)), root), true
+}
+
+// commonDirName maps the common git directory to the repository name:
+// <repo>/.git for a normal repository, <name>.git or <name> for a bare
+// one, and <super>/.git/modules/<name> for a submodule. With no common
+// directory the name is the top-level directory root.
+func commonDirName(common, root string) string {
+	if common == "" {
+		return filepath.Base(root)
+	}
+	common = filepath.Clean(filepath.FromSlash(common))
+	base := filepath.Base(common)
+	if base == ".git" {
+		return filepath.Base(filepath.Dir(common))
+	}
+	return strings.TrimSuffix(base, ".git")
+}
+
 // deriveProject maps a working directory to a project id with the same rule
 // as the TS proxy and the Python skill: the git repository name (the
 // directory name outside a repository), lowercased, with every run of
 // characters outside [a-z0-9] replaced by "_" and edge underscores trimmed.
 func deriveProject(cwd string) string {
-	base := ""
-	if root, ok := repoRoot(cwd); ok {
-		base = filepath.Base(root)
-	}
+	base, _ := repoName(cwd)
 	if base == "" {
 		base = filepath.Base(cwd)
 	}
@@ -268,13 +299,13 @@ func projectCandidates(hits []recallHit, cwdProject string) []projectCandidate {
 // new name is a deliberate second step (new_project=true in the proxy).
 func scopeBlock(project, cwd string, exists bool, cands []projectCandidate) string {
 	var b strings.Builder
-	root, inRepo := repoRoot(cwd)
+	name, inRepo := repoName(cwd)
 	home, err := os.UserHomeDir()
 	isHome := !inRepo && err == nil && filepath.Clean(cwd) == filepath.Clean(home)
 	// Directory names and the project ids of other writers go into the
 	// block as names on one line.
 	project = safeInline(project)
-	rootName, cwdName := safeInline(filepath.Base(root)), safeInline(filepath.Base(cwd))
+	rootName, cwdName := safeInline(name), safeInline(filepath.Base(cwd))
 	// No write can land in the home directory's project, so whether it
 	// exists is noise there.
 	if isHome {
