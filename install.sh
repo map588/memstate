@@ -28,7 +28,7 @@
 # layout as the repository, so the MCP proxy finds the daemon next to it:
 #   server/memstated        the daemon
 #   client/                 the MCP proxy and its node_modules
-#   skill/ skill-rectify/ hooks/ configure-claude-hook.py   the Claude Code skills and hooks
+#   skill/ skill-rectify/ skill-merge/ hooks/ configure-claude-hook.py   the Claude Code skills and hooks
 # MEMSTATE_INSTALL_DIR gets three links: memstated, memstate (the human CLI)
 # and memstate-mcp. Run the script again to update both parts.
 set -euo pipefail
@@ -128,6 +128,12 @@ install_skill() {
   if [ -d "$ROOT/skill-rectify" ]; then
     rm -rf "$rectify_dir"
     cp -R "$ROOT/skill-rectify" "$rectify_dir"
+  fi
+  # The merge skill came after v0.13.2, so an older release has none.
+  local merge_dir="$CLAUDE_HOME/skills/memstate-merge"
+  if [ -d "$ROOT/skill-merge" ]; then
+    rm -rf "$merge_dir"
+    cp -R "$ROOT/skill-merge" "$merge_dir"
   fi
   local hook hook_paths=()
   # This script installs a release that can be older than the script: the

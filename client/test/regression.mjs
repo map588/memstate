@@ -576,6 +576,7 @@ async function main() {
       "a Slack token": "xoxb-" + "1234567890-abcdefghij",
       "a private key block": "-----BEGIN OPENSSH " + "PRIVATE KEY-----",
       "a JSON Web Token": ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "c2lnbmF0dXJlX3RleHQ"].join("."),
+      "a memstate repository key": "msk1_" + "a1B2c3D4e5_-".repeat(4).slice(0, 43),
     };
     for (const [kind, text] of Object.entries(fakeSecrets)) {
       r = await call(client, "memstate_set", { project_id: HINTS, keypath: "config.deploy_login", value: `The deploy uses ${text} for the upload.` });
@@ -1017,6 +1018,32 @@ async function main() {
         !f.isError && f.data.project_id === "gate_dir",
         JSON.stringify(f));
     });
+    // After "memstate join", the id of the joined project names the project
+    // of the join (user decision 2026-12-13). A plain directory with the old
+    // name writes with no flag, and the write lands in the project of the
+    // join, because /projects lists the old id with joined_into.
+    const joinCwd = path.join(tmp, "joined_dir");
+    fs.mkdirSync(joinCwd);
+    await withProxy(env, joinCwd, async (j) => {
+      await call(j, "memstate_set", { keypath: "notes.old_dir", value: "from the old directory", new_project: true });
+      await call(j, "memstate_set", { project_id: "join_target", keypath: "notes.target", value: "t", new_project: true });
+    });
+    execFileSync(DAEMON, ["join", "joined_dir", "join_target", "--yes", "--newest", "--db", env.MEMSTATE_DB], { env, stdio: "ignore" });
+    await withProxy(env, joinCwd, async (j) => {
+      let f = await call(j, "memstate_set", { keypath: "notes.after_join", value: "written after the join" });
+      check("join: a write from the directory of a joined project needs no flag and lands in the project of the join",
+        !f.isError && f.data.project_id === "join_target",
+        JSON.stringify(f));
+      f = await call(j, "memstate_get", { keypath: "notes.old_dir" });
+      check("join: a read from the directory of a joined project reads the project of the join",
+        !f.isError && f.data.memories?.[0]?.content === "from the old directory",
+        JSON.stringify(f));
+      f = await call(j, "memstate_get", { list_projects: true });
+      check("join: list_projects names the project of the join for the old id",
+        !f.isError && f.data.projects.some((p) => p.id === "joined_dir" && p.joined_into === "join_target"),
+        JSON.stringify(f));
+    });
+
     // The cwd basename resembles an existing project: refused, the existing
     // id named, and new_project does not override that.
     const nearCwd = path.join(tmp, "regress_tests");
@@ -1214,6 +1241,10 @@ async function main() {
     p = py(pyCwd, ["--keypath", "config.deploy_login", "--value", `the deploy uses ${pyToken}`]);
     check("refuse (python): a value with a credential, and the error does not repeat it",
       p.code === 1 && p.err.includes("a GitHub token") && !p.err.includes(pyToken), JSON.stringify(p).replace(pyToken, "<cut>"));
+    const pyRepoKey = "msk1_" + "a1B2c3D4e5_-".repeat(4).slice(0, 43);
+    p = py(pyCwd, ["--keypath", "config.repo_key", "--value", `the key of .memstate is ${pyRepoKey}`]);
+    check("refuse (python): a value with a memstate repository key, and the error does not repeat it",
+      p.code === 1 && p.err.includes("a memstate repository key") && !p.err.includes(pyRepoKey), JSON.stringify(p).replace(pyRepoKey, "<cut>"));
     p = py(pyCwd, ["--keypath", "config.deploy_login", "--value", "The password is in the vault of the team."]);
     check("refuse (python): a note that names a password is stored, with no hint",
       p.code === 0 && !p.out.includes('"hint"'), JSON.stringify(p));

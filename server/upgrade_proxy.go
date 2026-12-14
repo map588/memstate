@@ -186,14 +186,28 @@ func installBundle(staged, root string) error {
 	}
 	type swap struct{ target, aside string }
 	var done []swap
-	rollback := func() {
-		for i := len(done) - 1; i >= 0; i-- {
-			s := done[i]
-			_ = os.RemoveAll(s.target)
-			if s.aside != "" {
-				_ = moveEntry(s.aside, s.target)
-			}
+	// putBack moves an old entry back, and gives the entry that stays aside
+	// when the move fails: the user must then learn that the install is
+	// incomplete, not get the error of the first move only.
+	var lost []string
+	putBack := func(s swap) {
+		if s.aside == "" {
+			return
 		}
+		if err := moveEntry(s.aside, s.target); err != nil {
+			lost = append(lost, fmt.Sprintf("%s (at %s: %v)", s.target, s.aside, err))
+		}
+	}
+	rollback := func(cause error) error {
+		for i := len(done) - 1; i >= 0; i-- {
+			_ = os.RemoveAll(done[i].target)
+			putBack(done[i])
+		}
+		if len(lost) == 0 {
+			return cause
+		}
+		return fmt.Errorf("%w; the rollback failed, and these old entries are not in place: %s. Run the install script again to repair the install",
+			cause, strings.Join(lost, "; "))
 	}
 	for _, e := range entries {
 		target := filepath.Join(root, e.Name())
@@ -202,16 +216,12 @@ func installBundle(staged, root string) error {
 			s.aside = target + ".old"
 			_ = os.RemoveAll(s.aside)
 			if err := moveEntry(target, s.aside); err != nil {
-				rollback()
-				return fmt.Errorf("cannot replace %s: %w; close the programs that use memstate (your MCP clients) and run the upgrade again", target, err)
+				return rollback(fmt.Errorf("cannot replace %s: %w; close the programs that use memstate (your MCP clients) and run the upgrade again", target, err))
 			}
 		}
 		if err := moveEntry(filepath.Join(staged, e.Name()), target); err != nil {
-			if s.aside != "" {
-				_ = moveEntry(s.aside, target)
-			}
-			rollback()
-			return fmt.Errorf("cannot install %s: %w", target, err)
+			putBack(s)
+			return rollback(fmt.Errorf("cannot install %s: %w", target, err))
 		}
 		done = append(done, s)
 	}

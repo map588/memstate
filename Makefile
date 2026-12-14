@@ -98,6 +98,7 @@ SERVER_BIN  := server/memstated$(EXE)
 CLAUDE_HOME := $(HOME)/.claude
 SKILL_DIR   := $(CLAUDE_HOME)/skills/memstate
 RECTIFY_DIR := $(CLAUDE_HOME)/skills/memstate-rectify
+MERGE_SKILL_DIR := $(CLAUDE_HOME)/skills/memstate-merge
 # The pre-compact skill of releases before the compact hook. The targets
 # only remove it.
 PRECOMPACT_DIR := $(CLAUDE_HOME)/skills/memstate-precompact
@@ -151,6 +152,8 @@ install-skill:  ## Install the Claude Code skill + hooks into ~/.claude
 	$(call CP_R,client/skill,$(SKILL_DIR))
 	$(call RM_RF,$(RECTIFY_DIR))
 	$(call CP_R,client/skill-rectify,$(RECTIFY_DIR))
+	$(call RM_RF,$(MERGE_SKILL_DIR))
+	$(call CP_R,client/skill-merge,$(MERGE_SKILL_DIR))
 	$(call RM_RF,$(PRECOMPACT_DIR))
 	$(call CP_FILE,.claude/hooks/memstate-persist-reminder.sh,$(HOOK_SCRIPT))
 	$(call CP_FILE,.claude/hooks/memstate-recall.sh,$(RECALL_HOOK_SCRIPT))
@@ -159,6 +162,7 @@ install-skill:  ## Install the Claude Code skill + hooks into ~/.claude
 	@$(BLANK)
 	@$(call SAY,Skill installed in $(call P,$(SKILL_DIR)))
 	@$(call SAY,                   $(call P,$(RECTIFY_DIR)) (/memstate-rectify brings old memories of a project into the current form))
+	@$(call SAY,                   $(call P,$(MERGE_SKILL_DIR)) (/memstate-merge resolves the conflicts of a .memstate/ directory))
 	@$(call SAY,Hooks installed in $(call P,$(HOOK_SCRIPT)))
 	@$(call SAY,                   $(call P,$(RECALL_HOOK_SCRIPT)) (finds the shared daemon through ~/.memstate/daemon.addr or MEMSTATE_ADDR))
 	@$(call SAY,                   $(call P,$(COMPACT_HOOK_SCRIPT)) (a /compact files its summary in memstate, one memory per section))
@@ -167,6 +171,7 @@ install-skill:  ## Install the Claude Code skill + hooks into ~/.claude
 uninstall-skill:  ## Remove the skill + hooks from ~/.claude
 	-$(call RM_RF,$(SKILL_DIR))
 	-$(call RM_RF,$(RECTIFY_DIR))
+	-$(call RM_RF,$(MERGE_SKILL_DIR))
 	-$(call RM_RF,$(PRECOMPACT_DIR))
 	-$(call RM_F,$(HOOK_SCRIPT))
 	-$(call RM_F,$(RECALL_HOOK_SCRIPT))
@@ -215,6 +220,7 @@ release: client/dist/index.js  ## Build memstated for linux/{amd64,arm64}, darwi
 	$(call CP_R,client/dist,$(BUNDLE_DIR)/client/dist)
 	$(call CP_R,client/skill,$(BUNDLE_DIR)/skill)
 	$(call CP_R,client/skill-rectify,$(BUNDLE_DIR)/skill-rectify)
+	$(call CP_R,client/skill-merge,$(BUNDLE_DIR)/skill-merge)
 	$(call CP_FILE,.claude/hooks/memstate-persist-reminder.sh,$(BUNDLE_DIR)/hooks/memstate-persist-reminder.sh)
 	$(call CP_FILE,.claude/hooks/memstate-recall.sh,$(BUNDLE_DIR)/hooks/memstate-recall.sh)
 	$(call CP_FILE,.claude/hooks/memstate-compact.sh,$(BUNDLE_DIR)/hooks/memstate-compact.sh)

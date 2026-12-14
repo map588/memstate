@@ -109,7 +109,17 @@ func runRecall(stdin io.Reader, stdout io.Writer) int {
 	// have pinned another project; recall follows the pin, the scope block
 	// keeps describing the directory.
 	cwdProject := deriveProject(ev.Cwd)
-	project := cwdProject
+	// A joined id is an alias: the daemon maps it to the project of the
+	// join, and the hook names that project in each block.
+	exists, into, perr := recallProjectEntry(addr, cwdProject)
+	if perr != nil {
+		debug("projects: %v", perr)
+	}
+	scopeProject, alias := cwdProject, ""
+	if into != "" {
+		scopeProject, alias = into, cwdProject
+	}
+	project := scopeProject
 	if pinned := pinnedProject(ev.Cwd); pinned != "" {
 		project = pinned
 	}
@@ -129,11 +139,7 @@ func runRecall(stdin io.Reader, stdout io.Writer) int {
 			debug("all-projects search: %v", err)
 			all = nil
 		}
-		exists, err := recallProjectExists(addr, cwdProject)
-		if err != nil {
-			debug("projects: %v", err)
-		}
-		out.WriteString(scopeBlock(cwdProject, ev.Cwd, exists, projectCandidates(all, cwdProject)))
+		out.WriteString(scopeBlock(scopeProject, alias, ev.Cwd, exists, projectCandidates(all, scopeProject)))
 		shown = append(shown, scopeMarker)
 	}
 
@@ -297,7 +303,8 @@ func projectCandidates(hits []recallHit, cwdProject string) []projectCandidate {
 // the other projects the prompt matches, and the rule for overriding. The
 // cwd stays the default; the model overrides only on clear evidence, and a
 // new name is a deliberate second step (new_project=true in the proxy).
-func scopeBlock(project, cwd string, exists bool, cands []projectCandidate) string {
+// alias is the id of the directory when a join moved it into project, or "".
+func scopeBlock(project, alias, cwd string, exists bool, cands []projectCandidate) string {
 	var b strings.Builder
 	name, inRepo := repoName(cwd)
 	home, err := os.UserHomeDir()
@@ -327,6 +334,10 @@ func scopeBlock(project, cwd string, exists bool, cands []projectCandidate) stri
 			fmt.Fprintf(&b, " Project %q does not exist yet; a write creates it only with new_project=true.", project)
 		}
 		b.WriteString("\n")
+	}
+	if alias != "" {
+		fmt.Fprintf(&b, "The directory gives the id %s, which memstate join moved into %s. A call with either id reaches %s.\n",
+			safeInline(alias), project, project)
 	}
 	if len(cands) == 0 {
 		b.WriteString("Prompt matches no other project.\n")
@@ -424,30 +435,38 @@ func sameDir(a, b string) bool {
 
 // recallProjectExists reports whether the daemon lists project as live.
 func recallProjectExists(addr, project string) (bool, error) {
+	exists, _, err := recallProjectEntry(addr, project)
+	return exists, err
+}
+
+// recallProjectEntry reports whether the daemon lists project, and the
+// project that a join moved it into (joined_into), or "".
+func recallProjectEntry(addr, project string) (bool, string, error) {
 	client := &http.Client{Timeout: recallTimeout}
 	resp, err := client.Get("http://" + addr + "/api/v1/projects")
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return false, "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	var out struct {
 		Projects []struct {
-			ID string `json:"id"`
+			ID         string `json:"id"`
+			JoinedInto string `json:"joined_into"`
 		} `json:"projects"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return false, err
+		return false, "", err
 	}
 	for _, p := range out.Projects {
 		if p.ID == project {
-			return true, nil
+			return true, p.JoinedInto, nil
 		}
 	}
-	return false, nil
+	return false, "", nil
 }
 
 func recallSearch(addr, project, prompt string) ([]recallHit, error) {

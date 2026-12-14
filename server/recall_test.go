@@ -88,7 +88,7 @@ func TestDeriveProjectInWorktree(t *testing.T) {
 			t.Errorf("deriveProject(%s) = %q, want main_repo", dir, got)
 		}
 	}
-	if block := scopeBlock("main_repo", wt, true, nil); !strings.Contains(block, "the git repository Main-Repo.") {
+	if block := scopeBlock("main_repo", "", wt, true, nil); !strings.Contains(block, "the git repository Main-Repo.") {
 		t.Errorf("scope block does not name the main repository:\n%s", block)
 	}
 }
@@ -202,7 +202,7 @@ func TestRecallOutputKeepsUntrustedTextInsideItsBlock(t *testing.T) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Skipf("the file system refuses the directory name: %v", err)
 	}
-	check("scope", scopeBlock("proj"+inject, dir, false, []projectCandidate{{ProjectID: "other" + inject, Hits: 2}}), "</memstate-scope>")
+	check("scope", scopeBlock("proj"+inject, "", dir, false, []projectCandidate{{ProjectID: "other" + inject, Hits: 2}}), "</memstate-scope>")
 
 	check("notice", versionSkewBlock("127.0.0.1:1"+inject, &healthResponse{Version: "9.9.9" + inject, Build: "abc" + inject}), "</memstate-notice>")
 }
@@ -602,7 +602,7 @@ func TestProjectCandidates(t *testing.T) {
 
 func TestScopeBlockText(t *testing.T) {
 	plain := t.TempDir()
-	text := scopeBlock("scratch", plain, false, nil)
+	text := scopeBlock("scratch", "", plain, false, nil)
 	if !strings.HasPrefix(text, "<memstate-scope cwd_project=\"scratch\" exists=\"false\">\n") ||
 		!strings.Contains(text, "is not a git repository ("+filepath.Base(plain)+")") ||
 		!strings.Contains(text, `Project "scratch" does not exist yet; a write creates it only with new_project=true.`) ||
@@ -612,7 +612,7 @@ func TestScopeBlockText(t *testing.T) {
 		t.Fatalf("plain dir block:\n%s", text)
 	}
 	// An existing project gets the attribute and no creation sentence.
-	text = scopeBlock("scratch", plain, true, nil)
+	text = scopeBlock("scratch", "", plain, true, nil)
 	if !strings.HasPrefix(text, "<memstate-scope cwd_project=\"scratch\" exists=\"true\">\n") ||
 		strings.Contains(text, "does not exist yet") {
 		t.Fatalf("existing project block:\n%s", text)
@@ -621,7 +621,7 @@ func TestScopeBlockText(t *testing.T) {
 	// when the home directory itself is a git repository.
 	if home, err := os.UserHomeDir(); err == nil {
 		if _, isRepo := repoRoot(home); !isRepo {
-			got := scopeBlock("me", home, true, nil)
+			got := scopeBlock("me", "", home, true, nil)
 			// The rule sentence must not contradict the line above it, and
 			// exists= is noise where no write can land.
 			if !strings.HasPrefix(got, "<memstate-scope cwd_project=\"me\">\n") ||
@@ -636,7 +636,7 @@ func TestScopeBlockText(t *testing.T) {
 		}
 	}
 	cands := []projectCandidate{{"nginx_server", 3}, {"infra", 2}, {"one", 1}}
-	text = scopeBlock("me", plain, true, cands)
+	text = scopeBlock("me", "", plain, true, cands)
 	if !strings.Contains(text, "Prompt matches other projects: nginx_server (3 semantic hits), infra (2 semantic hits), one (1 semantic hit).") {
 		t.Fatalf("candidates line:\n%s", text)
 	}
@@ -648,7 +648,7 @@ func TestScopeBlockText(t *testing.T) {
 	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
 		t.Skipf("git init unavailable: %v %s", err, out)
 	}
-	if got := scopeBlock("repo_name", repo, true, nil); !strings.Contains(got, "is the git repository Repo.Name.") {
+	if got := scopeBlock("repo_name", "", repo, true, nil); !strings.Contains(got, "is the git repository Repo.Name.") {
 		t.Fatalf("repo block:\n%s", got)
 	}
 }
@@ -880,5 +880,50 @@ func TestRunRecallVersionSkewNotice(t *testing.T) {
 	t.Setenv("MEMSTATE_ADDR", strings.TrimPrefix(ts.URL, "http://"))
 	if got := run("v3"); strings.Contains(got, "<memstate-notice>") || !strings.Contains(got, "gotchas.timeout") {
 		t.Fatalf("same version must print hits without a notice, got:\n%s", got)
+	}
+}
+
+// A cwd whose id a join moved into another project is an alias. The scope
+// block names the project of the join, says why, and does not offer that
+// project as another project.
+func TestScopeBlockNamesTheProjectOfAJoin(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MEMSTATE_DB", filepath.Join(dir, "t.db"))
+	t.Setenv("MEMSTATE_NO_RECALL", "")
+	ollama := mockOllama(t)
+	defer ollama.Close()
+	embedder := newTestEmbedder(t, ollama)
+	store := newTestStore(t)
+	ts := httptest.NewServer(newRouter(store, nil, embedder, nil))
+	t.Cleanup(ts.Close)
+	t.Setenv("MEMSTATE_ADDR", strings.TrimPrefix(ts.URL, "http://"))
+	t.Setenv("MEMSTATE_SEMANTIC_THRESHOLD", "0")
+
+	cwd := filepath.Join(t.TempDir(), "scratch")
+	if err := os.Mkdir(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range [][2]string{
+		{"scratch", "notes.old"}, {"nginx_server", "config.sites"}, {"lonely", "notes.y"},
+	} {
+		postJSON(t, ts.URL+"/api/v1/memories/store", map[string]any{
+			"project_id": s[0], "keypath": s[1], "content": "nginx config " + s[1],
+		})
+	}
+	embedder.WaitForPending()
+	joinAll(t, store, "scratch", "nginx_server")
+
+	var out bytes.Buffer
+	event := `{"session_id":"join1","cwd":` + jsonString(cwd) + `,"prompt":"help me set up my nginx config"}`
+	if code := runRecall(strings.NewReader(event), &out); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	text := out.String()
+	if !strings.Contains(text, `<memstate-scope cwd_project="nginx_server" exists="true">`) ||
+		!strings.Contains(text, "The directory gives the id scratch, which memstate join moved into nginx_server.") ||
+		strings.Contains(text, "nginx_server (") ||
+		!strings.Contains(text, "Prompt matches other projects: lonely (1 semantic hit).") ||
+		!strings.Contains(text, `<memstate-recall project="nginx_server">`) {
+		t.Fatalf("scope block of a joined cwd:\n%s", text)
 	}
 }

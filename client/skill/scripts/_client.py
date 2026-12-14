@@ -593,6 +593,9 @@ _SECRET_SHAPES = [
     ("an AWS access key id", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("a Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}")),
     ("a JSON Web Token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+    # The key of an encrypted memory directory (memstate repo-key). The
+    # proxy has the same shape in SECRET_SHAPES.
+    ("a memstate repository key", re.compile(r"\bmsk1_[A-Za-z0-9_-]{43}")),
 ]
 
 

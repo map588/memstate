@@ -60,6 +60,28 @@ var uiHasTerminal = func() bool {
 	return stdinIsTerminal() && (isatty.IsTerminal(fd) || isatty.IsCygwinTerminal(fd))
 }
 
+// openUIBackend opens the store of the browser and gives the project to
+// show first. A project that a join moved into another is an alias of that
+// project, as for the other read verbs (openCLIStore): a session in an old
+// directory shows the project of the join, not an empty tree.
+func openUIBackend(o cliOpts, project string) (*uiBackend, string, error) {
+	store, dbPath, err := openStoreCLI(o.db)
+	if err != nil {
+		return nil, "", err
+	}
+	if project, err = store.ProjectAlias(project); err != nil {
+		store.Close()
+		return nil, "", err
+	}
+	b := &uiBackend{store: store, dbPath: dbPath, addrFlag: o.addr, host: hostSlug()}
+	if o.db != "" && o.addr == "" {
+		// The discovered daemon serves the default store. A write would go
+		// to a different file than the one on the screen.
+		b.readOnly = "read-only: --db names the store file; add --addr HOST:PORT of the daemon that serves it to write"
+	}
+	return b, project, nil
+}
+
 const uiUsageLine = "ui [--project ID | --shared] [--db PATH] [--addr HOST:PORT] [--no-color]"
 
 func cliUI(args []string) int {
@@ -76,18 +98,11 @@ func cliUI(args []string) int {
 		fmt.Fprintln(cliErr, "memstate: ui needs a terminal on stdin and stdout; use tree, get or history in a script")
 		return 2
 	}
-	store, dbPath, err := openStoreCLI(o.db)
+	b, project, err := openUIBackend(*o, project)
 	if err != nil {
 		return cliFail("%v", err)
 	}
-	defer store.Close()
-
-	b := &uiBackend{store: store, dbPath: dbPath, addrFlag: o.addr, host: hostSlug()}
-	if o.db != "" && o.addr == "" {
-		// The discovered daemon serves the default store. A write would go
-		// to a different file than the one on the screen.
-		b.readOnly = "read-only: --db names the store file; add --addr HOST:PORT of the daemon that serves it to write"
-	}
+	defer b.store.Close()
 	noColor := o.noColor || os.Getenv("NO_COLOR") != ""
 	var opts []tea.ProgramOption
 	if o.noColor {

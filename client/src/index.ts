@@ -787,6 +787,10 @@ const SECRET_SHAPES: [string, RegExp][] = [
   ["an AWS access key id", /\bAKIA[0-9A-Z]{16}\b/],
   ["a Slack token", /\bxox[baprs]-[A-Za-z0-9-]{10,}/],
   ["a JSON Web Token", /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
+  // The key of an encrypted memory directory (memstate repo-key): msk1_
+  // and 43 base64url characters. It must not go into the store whose
+  // memories it encrypts.
+  ["a memstate repository key", /\bmsk1_[A-Za-z0-9_-]{43}/],
 ];
 
 function checkNoSecret(text: string): void {

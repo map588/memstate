@@ -54,78 +54,157 @@ func openMemDirCLI(o cliOpts) (*memDir, *Store, string, error) {
 	if err != nil {
 		return nil, nil, "", err
 	}
-	d, err := openMemDir(root)
+	cfg, err := readMemDirConfig(root)
 	if errors.Is(err, errNoMemDir) {
 		return nil, nil, "", fmt.Errorf("%w at %s; run \"memstate init\"", errNoMemDir, root)
 	}
 	if err != nil {
 		return nil, nil, "", err
 	}
-	store, _, err := openStoreCLI(o.db)
+	store, dbPath, err := openStoreCLI(o.db)
 	if err != nil {
+		return nil, nil, "", err
+	}
+	d, err := func() (*memDir, error) {
+		if err := checkNotJoined(store, project); err != nil {
+			return nil, err
+		}
+		keyDir := memKeyDir(dbPath)
+		if err := checkMemDirKey(keyDir, root, cfg); err != nil {
+			return nil, err
+		}
+		d, err := openMemDir(root, keyDir)
+		return d, noKeyHelp(err)
+	}()
+	if err != nil {
+		store.Close()
 		return nil, nil, "", err
 	}
 	return d, store, project, nil
 }
 
-// cliInit makes the memory directory of the repository, then loads and
-// saves. On a clone that holds the directory already it makes nothing and
-// brings the memories into the store.
+// checkMemDirKey compares the marker of a memory directory with the key id
+// that the clone records (cloneKeyID), before any write. memstate.json is plain text in git: a person without the key can
+// remove the encryption block and add plain files, and memstate must then
+// not read those files or write the memories in plain text. The first use
+// of an encrypted directory records its key id.
+func checkMemDirKey(keyDir, root string, cfg memDirConfig) error {
+	repo := filepath.Dir(root)
+	want, err := cloneKeyID(repo)
+	if err != nil {
+		return err
+	}
+	switch {
+	case cfg.Encryption == nil && want == "":
+		return nil
+	case cfg.Encryption == nil:
+		return fmt.Errorf("%s names no key, but this clone encrypts its memory directory with the key %s. "+
+			"Someone changed %s: memstate does not read or write plain memory files in this clone. "+
+			"Restore the file from git history",
+			filepath.Join(root, memDirMarker), want, memDirMarker)
+	case want != "" && want != cfg.Encryption.KeyID:
+		return fmt.Errorf("%s names the key %s, but this clone encrypts its memory directory with the key %s. "+
+			"Restore the file from git history",
+			filepath.Join(root, memDirMarker), cfg.Encryption.KeyID, want)
+	case want == "":
+		if _, err := loadMemKey(keyDir, cfg.Encryption.KeyID); err != nil {
+			return noKeyHelp(err)
+		}
+		return setCloneKeyID(repo, cfg.Encryption.KeyID)
+	}
+	return nil
+}
+
+// noMemDirHelp is the error for a clone that records a key and has no
+// memory directory: a plain directory must not take the place of the
+// encrypted one without a person who says so.
+func noMemDirHelp(root, id string) string {
+	return fmt.Sprintf("this clone encrypts its memory directory with the key %s, and %s has no memory directory. "+
+		"Pull the directory from git. To start again with a new key, run \"memstate repo-key --forget\", then \"memstate repo-key --new\"",
+		id, filepath.Dir(root))
+}
+
+// noKeyHelp adds the way to get the key to an errNoMemKey.
+func noKeyHelp(err error) error {
+	if !errors.Is(err, errNoMemKey) {
+		return err
+	}
+	return fmt.Errorf("%w for the encrypted memory directory. On a machine that has the key, run \"memstate repo-key --get\" in this repository. "+
+		"Then run \"memstate repo-key --set\" here and paste the key", err)
+}
+
+// cliInit makes the memory directory of the repository, then loads (which
+// saves first). On a clone that holds the directory already it makes
+// nothing and brings the memories into the store. A directory of format 1
+// is converted to format 2.
 func cliInit(args []string) int {
 	flags, o := newVerbFlags("init")
-	byHost := flags.Bool("by-host", false, "put the files of each machine below a directory with its host name")
 	hooks := flags.Bool("hooks", false, "add git hooks to this clone: save before a commit, load after a merge, a checkout and a rebase")
 	pos, err := parseInterspersed(flags, args)
 	if err != nil || len(pos) != 0 {
-		return cliUsage("init [--by-host] [--hooks] [--project ID]")
+		return cliUsage("init [--hooks] [--project ID]")
 	}
 	project, root, err := memDirTarget(*o)
 	if err != nil {
 		return cliFail("%v", err)
 	}
+	store, dbPath, err := openStoreCLI(o.db)
+	if err != nil {
+		return cliFail("%v", err)
+	}
+	defer store.Close()
+	if err := checkNotJoined(store, project); err != nil {
+		return cliFail("%v", err)
+	}
+	keyDir := memKeyDir(dbPath)
 	cfg, err := readMemDirConfig(root)
+	if err == nil {
+		if err := checkMemDirKey(keyDir, root, cfg); err != nil {
+			return cliFail("%v", err)
+		}
+	} else if id, kerr := cloneKeyID(filepath.Dir(root)); kerr != nil {
+		return cliFail("%v", kerr)
+	} else if id != "" && errors.Is(err, errNoMemDir) {
+		return cliFail("%s", noMemDirHelp(root, id))
+	}
 	switch {
 	case errors.Is(err, errNoMemDir):
-		cfg = memDirConfig{Format: memDirFormat, FormatVersion: memDirFormatVersion, ByHost: *byHost}
+		cfg = memDirConfig{Format: memDirFormat, FormatVersion: memDirFormatVersion}
 		if err := writeMemDirConfig(root, cfg); err != nil {
 			return cliFail("%v", err)
 		}
 	case err != nil:
 		return cliFail("%v", err)
-	case *byHost && !cfg.ByHost:
-		return cliFail("%s was made without --by-host, and each machine must use one layout", root)
+	case cfg.FormatVersion == memDirFormatOld:
+		st, err := convertOldMemDir(root, memDirHost(), store, project)
+		if st != nil {
+			fmt.Fprint(cliOut, "convert to format 2, load of the old files: ")
+			printMergeStats(cliOut, *st)
+		}
+		if err != nil {
+			return cliFail("convert: %v", err)
+		}
 	}
 	// Git with autocrlf changes the line ends of a text file on checkout.
 	// A memory would then differ from the store on that machine.
 	attributes := filepath.Join(root, memDirAttributes)
 	if _, err := os.Stat(attributes); errors.Is(err, os.ErrNotExist) {
 		text := "# Git must not change the line ends in a memory.\n*" + memFileExt + " -text\n"
+		if cfg.Encryption != nil {
+			text = "# An encrypted memory is binary.\n*" + memSealExt + " binary\n"
+		}
 		if err := writeFileAtomic(attributes, []byte(text)); err != nil {
 			return cliFail("%v", err)
 		}
 	}
-	d, err := openMemDir(root)
+	d, err := openMemDir(root, keyDir)
 	if err != nil {
-		return cliFail("%v", err)
+		return cliFail("%v", noKeyHelp(err))
 	}
-	store, _, err := openStoreCLI(o.db)
-	if err != nil {
-		return cliFail("%v", err)
-	}
-	defer store.Close()
-	// Load first: a file that is newer than the store must win before the
-	// save compares the two.
 	if code := runLoad(d, store, project, memRun{}); code != 0 {
 		return code
 	}
-	if code := runSave(d, store, project, memRun{}); code != 0 {
-		return code
-	}
-	layout := "one directory for all machines"
-	if d.byHost {
-		layout = "this machine writes below " + d.host + "/"
-	}
-	fmt.Fprintf(cliOut, "\nmemory directory: %s (%s)\n", root, layout)
+	fmt.Fprintf(cliOut, "\nmemory directory: %s (this machine writes below %s/)\n", root, d.host)
 	fmt.Fprintf(cliOut, "It holds the text of each memory of the project %s.\n", project)
 	switch rule, err := memDirIgnoreRule(filepath.Dir(root)); {
 	case err != nil:
@@ -145,15 +224,14 @@ func cliInit(args []string) int {
 	return 0
 }
 
-// cliSave writes the store to the memory directory.
+// cliSave writes the local changes of the store to the memory directory.
 func cliSave(args []string) int {
 	flags, o := newVerbFlags("save")
-	force := flags.Bool("force", false, "write the state of the store over a file that is newer")
 	gitHook := flags.Bool("git-hook", false, "run as a git hook: stage the directory, print only changes, never fail")
 	pos, err := parseInterspersed(flags, args)
 	// git gives a hook command the arguments of the event after its own.
 	if err != nil || (len(pos) != 0 && !*gitHook) {
-		return cliUsage("save [--force] [--project ID]")
+		return cliUsage("save [--project ID]")
 	}
 	d, store, project, err := openMemDirCLI(*o)
 	if err != nil {
@@ -163,7 +241,7 @@ func cliSave(args []string) int {
 		return cliFail("%v", err)
 	}
 	defer store.Close()
-	code := runSave(d, store, project, memRun{force: *force, hook: *gitHook})
+	code := runSave(d, store, project, memRun{hook: *gitHook})
 	if !*gitHook {
 		return code
 	}
@@ -175,15 +253,15 @@ func cliSave(args []string) int {
 	return 0
 }
 
-// cliLoad merges the memory directory into the store.
+// cliLoad saves, then brings the merged state of the memory directory into
+// the store.
 func cliLoad(args []string) int {
 	flags, o := newVerbFlags("load")
-	force := flags.Bool("force", false, "take each file, also when the store is newer")
 	gitHook := flags.Bool("git-hook", false, "run as a git hook: make no project, print only changes, never fail")
 	pos, err := parseInterspersed(flags, args)
 	// git gives a hook command the arguments of the event after its own.
 	if err != nil || (len(pos) != 0 && !*gitHook) {
-		return cliUsage("load [--force] [--project ID]")
+		return cliUsage("load [--project ID]")
 	}
 	d, store, project, err := openMemDirCLI(*o)
 	if err != nil {
@@ -194,7 +272,7 @@ func cliLoad(args []string) int {
 	}
 	defer store.Close()
 	if !*gitHook {
-		return runLoad(d, store, project, memRun{force: *force})
+		return runLoad(d, store, project, memRun{})
 	}
 	// A hook must not make a project: a load in a clone that no project
 	// matches yet would make one with a copy of each memory. Before
@@ -206,7 +284,7 @@ func cliLoad(args []string) int {
 		return hookError(err)
 	}
 	if !slices.ContainsFunc(projects, func(p *Project) bool { return p.ID == project }) {
-		files, err := readMemDir(d.root)
+		files, err := d.read()
 		if err != nil {
 			return hookError(err)
 		}
@@ -219,13 +297,12 @@ func cliLoad(args []string) int {
 			"When the memories belong to a project with another name, run \"memstate init --hooks --project ID\"",
 			project, memDirName))
 	}
-	runLoad(d, store, project, memRun{force: *force, hook: true})
+	runLoad(d, store, project, memRun{hook: true})
 	return 0
 }
 
 // memRun holds how a save or a load runs.
 type memRun struct {
-	force bool
 	// hook is the run of a git hook. It prints only when something changed
 	// or needs a decision, and each line starts with the program name,
 	// because the lines are in the output of a git command.
@@ -251,12 +328,27 @@ func hookError(err error) int {
 }
 
 func runLoad(d *memDir, store *Store, project string, run memRun) int {
-	st, err := d.load(store, project, run.force)
-	if st != nil && (!run.hook || st.Restored+st.Updated+st.Deleted+len(st.Renamed)+len(st.Relabeled)+len(st.SkippedPurged)+len(st.SameTime) > 0) {
-		fmt.Fprint(cliOut, run.prefix()+"load ")
-		printMergeStats(cliOut, st.MergeStats)
-		printNames(cliOut, `not loaded, the store is newer (the next "memstate save" writes it)`, st.StoreNewer)
-		printNames(cliOut, "not loaded, the file has the same time and another content (--force on save or on load decides)", st.SameTime)
+	st, err := d.load(store, project)
+	// The save of a load reports only what it wrote: a file that is not
+	// in the store is what the load is about to bring in.
+	if st != nil && st.Saved != nil && saveNeedsReport(st.Saved) {
+		saved := *st.Saved
+		saved.NotInStore = nil
+		fmt.Fprint(cliOut, run.prefix())
+		printSaveStats(cliOut, project, &saved)
+	}
+	if st != nil && (!run.hook || st.Restored+st.Updated+st.Deleted+len(st.Renamed)+len(st.Relabeled)+len(st.SkippedPurged)+len(st.Conflicts)+len(st.Changed) > 0) {
+		fmt.Fprintf(cliOut, "%sload %s: %d new, %d updated, %d deleted, %d unchanged\n", run.prefix(),
+			project, st.Restored, st.Updated, st.Deleted, st.Unchanged)
+		for _, r := range st.Renamed {
+			fmt.Fprintf(cliOut, "  renamed %q to %q (unsafe characters in the keypath)\n", r.From, r.To)
+		}
+		for _, kp := range st.Relabeled {
+			fmt.Fprintf(cliOut, "  converted the unsafe characters in a category or topic of %q\n", kp)
+		}
+		printNames(cliOut, "not loaded, purged here", st.SkippedPurged)
+		printNames(cliOut, "conflict (changes that did not see each other), the store keeps its version (run \"memstate merge\")", st.Conflicts)
+		printNames(cliOut, "not loaded, the store changed during the load (run \"memstate load\" again)", st.Changed)
 	}
 	if err != nil {
 		return cliFail("load: %v", err)
@@ -269,9 +361,13 @@ func runLoad(d *memDir, store *Store, project string, run memRun) int {
 	return 0
 }
 
+func saveNeedsReport(st *SaveStats) bool {
+	return st.changes()+len(st.PurgedKept) > 0
+}
+
 func runSave(d *memDir, store *Store, project string, run memRun) int {
-	st, err := d.save(store, project, run.force)
-	if st != nil && (!run.hook || st.changes()+len(st.FileNewer)+len(st.SameTime)+len(st.NotInStore)+len(st.PurgedKept) > 0) {
+	st, err := d.save(store, project)
+	if st != nil && (!run.hook || saveNeedsReport(st) || len(st.NotInStore) > 0) {
 		fmt.Fprint(cliOut, run.prefix())
 		printSaveStats(cliOut, project, st)
 	}
@@ -285,9 +381,7 @@ func printSaveStats(w io.Writer, project string, st *SaveStats) {
 	fmt.Fprintf(w, "save %s: %d added, %d updated, %d deleted, %d unchanged\n",
 		project, st.Added, st.Updated, st.Deleted, st.Unchanged)
 	printNames(w, "removed the file", st.Removed)
-	printNames(w, `not saved, the file is newer (run "memstate load")`, st.FileNewer)
-	printNames(w, "not saved, the file has the same time and another content (--force on save or on load decides)", st.SameTime)
-	printNames(w, `not in the store (run "memstate load")`, st.NotInStore)
+	printNames(w, "not in the store (run \"memstate load\")", st.NotInStore)
 	printNames(w, "purged here, the file of another host stays", st.PurgedKept)
 }
 

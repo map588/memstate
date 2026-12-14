@@ -61,6 +61,9 @@ func cliComplete(args []string) int {
 			return 0
 		}
 		defer store.Close()
+		if project, err = store.ProjectAlias(project); err != nil {
+			return 0
+		}
 		if deleted, err := store.ProjectDeleted(project); err != nil || deleted {
 			return 0
 		}
@@ -146,7 +149,10 @@ _memstate() {
         'init:make the memory directory .memstate/ of this repository'
         'save:write the memories of the project to .memstate/'
         'load:merge .memstate/ into the store'
+        'merge:resolve the conflicts of .memstate/'
+        'repo-key:the key of an encrypted .memstate/'
         'gitignore:add .memstate/ to the global ignore file of git'
+        'join:move the memories of one project into another'
         'projects:live projects with memory counts'
         'status:daemon health'
         'config:settings, their sources, and the running daemon'
@@ -197,22 +203,45 @@ _memstate() {
             '--addr=[shared daemon address for writes]:address: ' && ret=0 ;;
         init)
           _arguments \
-            '--by-host[each machine writes below a directory with its host name]' \
             '--hooks[git saves before a commit and loads after a merge, a checkout and a rebase]' \
             '--project=[a project other than the one of this repository]:project:_memstate_projects' \
             '--db=[SQLite file]:SQLite file:_files' && ret=0 ;;
         save)
           _arguments \
-            '--force[the store wins over a file that is newer]' \
             '--project=[a project other than the one of this repository]:project:_memstate_projects' \
             '--db=[SQLite file]:SQLite file:_files' && ret=0 ;;
         load)
           _arguments \
-            '--force[each file wins, also over a newer version in the store]' \
+            '--project=[a project other than the one of this repository]:project:_memstate_projects' \
+            '--db=[SQLite file]:SQLite file:_files' && ret=0 ;;
+        merge)
+          _arguments \
+            '(--theirs --newest --json --answers)--ours[take the version of this store]' \
+            '(--ours --newest --json --answers)--theirs[take the version of the other machine, when there is one]' \
+            '(--ours --theirs --json --answers)--newest[take the version with the newest time]' \
+            '(--ours --theirs --newest --answers)--json[list the conflicts as JSON]' \
+            '(--ours --theirs --newest --json)--answers=[apply the answers of a JSON file]:answers file:_files' \
+            '--project=[a project other than the one of this repository]:project:_memstate_projects' \
+            '--db=[SQLite file]:SQLite file:_files' && ret=0 ;;
+        repo-key)
+          _arguments \
+            '(--set --get --forget)--new[make a key and an encrypted memory directory]' \
+            '(--new --get --forget --hooks)--set[read the key from stdin and store it]' \
+            '(--new --set --forget --hooks)--get[print the key, only to a terminal]' \
+            '(--new --set --get --hooks)--forget[remove the record of the key from this clone]' \
+            '--hooks[with --new: add the git hooks]' \
             '--project=[a project other than the one of this repository]:project:_memstate_projects' \
             '--db=[SQLite file]:SQLite file:_files' && ret=0 ;;
         gitignore)
           _arguments '--ask[ask first, and only in a terminal]' && ret=0 ;;
+        join)
+          _arguments \
+            '--newest[each conflict takes the newer version, with no question]' \
+            '--yes[skip the last confirmation]' \
+            '--no-color[disable ANSI colors]' \
+            '--db=[SQLite file]:SQLite file:_files' \
+            '1:project to move and delete:_memstate_projects' \
+            '2:project that receives the memories:_memstate_projects' && ret=0 ;;
         projects)
           _arguments '--db=[SQLite file]:SQLite file:_files' && ret=0 ;;
         status)

@@ -151,25 +151,45 @@ init, save and load open the SQLite file directly and need no daemon.
   memstate ui                              terminal browser: projects, keypath tree,
                                            content and history, the raw SQLite tables;
                                            edits and deletes go through the daemon
-  memstate init     [--by-host] [--hooks]  make the memory directory .memstate/ of
+  memstate init     [--hooks]              make the memory directory .memstate/ of
                                            this repository: one text file for each
                                            memory, for git to carry between machines;
-                                           then load and save. --by-host: each machine
-                                           writes below a directory with its host name.
+                                           then load. Each machine writes below a
+                                           directory with its host name. Converts a
+                                           directory of format 1.
                                            --hooks: git saves before a commit and loads
                                            after a merge, a checkout and a rebase (local
                                            git config of this clone, no hook file)
-  memstate save     [--force]              write the memories of the project to
-                                           .memstate/; the newest version wins
-                                           (--force: the store wins)
-  memstate load     [--force]              merge .memstate/ into the store, as an
-                                           import; the newest version wins (--force:
-                                           the files win); this machine makes its own
-                                           vectors
+  memstate save                            write the changes of the store to the files
+                                           of this machine in .memstate/
+  memstate load                            save, then bring the changes of the other
+                                           machines into the store; two changes that
+                                           did not see each other are a conflict, and
+                                           the store keeps its version; this machine
+                                           makes its own vectors
+  memstate merge    [--ours|--theirs|--newest|--json|--answers FILE]
+                                           resolve each conflict of .memstate/: a
+                                           memory that two machines changed and neither
+                                           saw the change of the other. Asks for each
+                                           in a terminal. --theirs needs one other
+                                           version. --json lists the conflicts for a
+                                           skill; --answers applies its answers
+  memstate repo-key [--new [--hooks]|--set|--get|--forget]
+                                           the key of an encrypted .memstate/: --new
+                                           makes a key and an encrypted directory, then
+                                           init; --set reads the key from stdin; --get
+                                           prints it, only to a terminal. The key stays
+                                           in ~/.memstate/keys/, never in the repository
   memstate gitignore [--ask]               add .memstate/ to the global ignore file of
                                            git: each repository then keeps its memories
                                            on this machine until its .gitignore has the
                                            line !.memstate/ (--ask: ask first)
+  memstate join     SRC DST [--newest] [--yes]
+                                           move the memories of project SRC into
+                                           project DST, then delete SRC and each of its
+                                           keypaths; asks for each
+                                           keypath that both hold in different states
+                                           (--newest: the newer version wins)
   memstate projects                       live projects with memory counts
   memstate status   [--addr HOST:PORT]     daemon health
   memstate config   [set KEY VALUE|unset KEY|path]
@@ -222,6 +242,12 @@ func cmdCLI(args []string) int {
 		return cliLoad(rest)
 	case "gitignore":
 		return cliGitignore(rest)
+	case "merge":
+		return cliMerge(rest)
+	case "repo-key":
+		return cliRepoKey(rest)
+	case "join":
+		return cliJoin(rest)
 	case "projects":
 		return cmdProjects(rest)
 	case "status":
@@ -243,17 +269,22 @@ func cmdCLI(args []string) int {
 
 // ---------- store access ----------
 
-// openCLIStore opens the SQLite file and refuses a soft-deleted project,
-// matching the daemon's read path.
-func openCLIStore(o cliOpts, project string) (*Store, error) {
+// openCLIStore opens the SQLite file, maps a joined project to the project
+// of the join (Store.ProjectAlias) and refuses a soft-deleted project, as
+// the read path of the daemon does. It gives the project that it reads.
+func openCLIStore(o cliOpts, project string) (*Store, string, error) {
 	store, _, err := openStoreCLI(o.db)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	if project, err = store.ProjectAlias(project); err != nil {
+		store.Close()
+		return nil, "", err
 	}
 	deleted, err := store.ProjectDeleted(project)
 	if err != nil {
 		store.Close()
-		return nil, err
+		return nil, "", err
 	}
 	if deleted {
 		msg := fmt.Sprintf("project %s is deleted", project)
@@ -261,9 +292,9 @@ func openCLIStore(o cliOpts, project string) (*Store, error) {
 			msg += "; " + hint
 		}
 		store.Close()
-		return nil, errors.New(msg)
+		return nil, "", errors.New(msg)
 	}
-	return store, nil
+	return store, project, nil
 }
 
 // ---------- daemon access ----------
@@ -338,7 +369,7 @@ func cliTree(args []string) int {
 	if len(pos) == 1 {
 		keypath = NormalizeKeypath(pos[0])
 	}
-	store, err := openCLIStore(*o, project)
+	store, project, err := openCLIStore(*o, project)
 	if err != nil {
 		return cliFail("%v", err)
 	}
@@ -497,7 +528,7 @@ func cliGet(args []string) int {
 	if len(pos) == 1 {
 		keypath = NormalizeKeypath(pos[0])
 	}
-	store, err := openCLIStore(*o, project)
+	store, project, err := openCLIStore(*o, project)
 	if err != nil {
 		return cliFail("%v", err)
 	}
@@ -561,6 +592,9 @@ func cliHistory(args []string) int {
 		return cliFail("%v", err)
 	}
 	defer store.Close()
+	if project, err = store.ProjectAlias(project); err != nil {
+		return cliFail("%v", err)
+	}
 	versions, err := store.History(project, keypath)
 	if err != nil {
 		return cliFail("%v", err)
@@ -669,6 +703,11 @@ func cliSearch(args []string) int {
 			return cliFail("%v", err)
 		}
 		defer store.Close()
+		if project != "" {
+			if project, err = store.ProjectAlias(project); err != nil {
+				return cliFail("%v", err)
+			}
+		}
 		mems, err := store.SearchAny(project, query, SearchFilter{Category: *category, Topics: topicList}, *limit)
 		if err != nil {
 			return cliFail("%v", err)

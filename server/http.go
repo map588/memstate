@@ -161,6 +161,23 @@ func decodeJSON(r *http.Request, dst any) error {
 // checkProjectLive rejects soft-deleted projects on reads and deletes.
 // Write handlers do NOT call this: any write revives a soft-deleted project
 // (via ensureProject). A project that does not yet exist is NOT deleted.
+// requestProject maps the project id of a request: the old name of the
+// shared scope (legacyProject), then the alias of a joined project
+// (Store.ProjectAlias). It writes the error response and gives false when
+// the store cannot answer.
+func requestProject(w http.ResponseWriter, store *Store, id string) (string, bool) {
+	id = legacyProject(id)
+	if id == "" {
+		return id, true
+	}
+	p, err := store.ProjectAlias(id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return "", false
+	}
+	return p, true
+}
+
 func checkProjectLive(store *Store, projectID string) error {
 	deleted, err := store.ProjectDeleted(projectID)
 	if err != nil {
@@ -267,7 +284,10 @@ func handleStore(store *Store, embedder *Embedder) http.HandlerFunc {
 			writeErr(w, decodeStatus(err), err.Error())
 			return
 		}
-		in.ProjectID = legacyProject(in.ProjectID)
+		var ok bool
+		if in.ProjectID, ok = requestProject(w, store, in.ProjectID); !ok {
+			return
+		}
 		if in.ProjectID == "" || in.Keypath == "" || in.Content == "" {
 			writeErr(w, http.StatusBadRequest, "project_id, keypath, content are required")
 			return
@@ -331,7 +351,10 @@ func handleRemember(store *Store, embedder *Embedder) http.HandlerFunc {
 			writeErr(w, decodeStatus(err), err.Error())
 			return
 		}
-		in.ProjectID = legacyProject(in.ProjectID)
+		var ok bool
+		if in.ProjectID, ok = requestProject(w, store, in.ProjectID); !ok {
+			return
+		}
 		if in.ProjectID == "" || in.Content == "" {
 			writeErr(w, http.StatusBadRequest, "project_id and content are required")
 			return
@@ -424,7 +447,10 @@ func handleDelete(store *Store) http.HandlerFunc {
 			writeErr(w, decodeStatus(err), err.Error())
 			return
 		}
-		in.ProjectID = legacyProject(in.ProjectID)
+		var ok bool
+		if in.ProjectID, ok = requestProject(w, store, in.ProjectID); !ok {
+			return
+		}
 		if in.ProjectID == "" || in.Keypath == "" {
 			writeErr(w, http.StatusBadRequest, "project_id and keypath are required")
 			return
@@ -468,6 +494,8 @@ func handleDeleteProject(store *Store) http.HandlerFunc {
 			writeErr(w, decodeStatus(err), err.Error())
 			return
 		}
+		// No requestProject: a delete of the id of a joined project must not
+		// delete the project that it was joined into.
 		in.ProjectID = legacyProject(in.ProjectID)
 		if in.ProjectID == "" {
 			writeErr(w, http.StatusBadRequest, "project_id required")
@@ -589,7 +617,10 @@ func handleSearch(store *Store, embedder *Embedder, reranker *Reranker) http.Han
 			writeErr(w, decodeStatus(err), err.Error())
 			return
 		}
-		in.ProjectID = legacyProject(in.ProjectID)
+		var ok bool
+		if in.ProjectID, ok = requestProject(w, store, in.ProjectID); !ok {
+			return
+		}
 		if in.Query == "" {
 			writeErr(w, http.StatusBadRequest, "query required")
 			return
@@ -771,7 +802,10 @@ func handleHistory(store *Store) http.HandlerFunc {
 			writeErr(w, decodeStatus(err), err.Error())
 			return
 		}
-		in.ProjectID = legacyProject(in.ProjectID)
+		var ok bool
+		if in.ProjectID, ok = requestProject(w, store, in.ProjectID); !ok {
+			return
+		}
 		var versions []*Memory
 
 		switch {
@@ -851,7 +885,10 @@ func handleKeypaths(store *Store) http.HandlerFunc {
 			writeErr(w, decodeStatus(err), err.Error())
 			return
 		}
-		in.ProjectID = legacyProject(in.ProjectID)
+		var ok bool
+		if in.ProjectID, ok = requestProject(w, store, in.ProjectID); !ok {
+			return
+		}
 		if in.ProjectID == "" {
 			writeErr(w, http.StatusBadRequest, "project_id required")
 			return
@@ -902,7 +939,10 @@ func handleKeypaths(store *Store) http.HandlerFunc {
 
 func handleTree(store *Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		pid := legacyProject(r.URL.Query().Get("project_id"))
+		pid, ok := requestProject(w, store, r.URL.Query().Get("project_id"))
+		if !ok {
+			return
+		}
 		if pid == "" {
 			writeErr(w, http.StatusBadRequest, "project_id required")
 			return
@@ -944,6 +984,13 @@ func handleProjects(store *Store) http.HandlerFunc {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		joined, err := store.JoinedAliases()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		ps = append(ps, joined...)
+		slices.SortFunc(ps, func(a, b *Project) int { return strings.Compare(a.ID, b.ID) })
 		writeJSON(w, http.StatusOK, map[string]any{"projects": orEmpty(ps)})
 	}
 }

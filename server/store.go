@@ -62,6 +62,17 @@ CREATE TABLE IF NOT EXISTS meta (
   value TEXT NOT NULL
 );
 
+-- The base of the memory directory (memdir.go): per keypath, the clock of
+-- the files and the state that this store last synced. Local to one store,
+-- like purged.
+CREATE TABLE IF NOT EXISTS memdir_base (
+  project_id TEXT NOT NULL,
+  keypath    TEXT NOT NULL,
+  clock      TEXT NOT NULL,
+  state      TEXT NOT NULL,
+  PRIMARY KEY (project_id, keypath)
+);
+
 -- One row per keypath that a human purged (purge.go). Import does not
 -- restore the versions of a keypath that are not newer than purged_at.
 CREATE TABLE IF NOT EXISTS purged (
@@ -69,6 +80,15 @@ CREATE TABLE IF NOT EXISTS purged (
   keypath    TEXT    NOT NULL,
   purged_at  INTEGER NOT NULL,
   PRIMARY KEY (project_id, keypath)
+);
+
+-- One row for each project that memstate join moved into another project
+-- (join.go). The memory directory verbs refuse that project, so the
+-- deletions of the join do not reach the other machines through git.
+CREATE TABLE IF NOT EXISTS joined (
+  project_id   TEXT    PRIMARY KEY,
+  into_project TEXT    NOT NULL,
+  joined_at    INTEGER NOT NULL
 );
 `
 
@@ -1084,6 +1104,9 @@ type Project struct {
 	CreatedAt     int64  `json:"created_at"`
 	MemoryCount   int    `json:"memory_count"`
 	LastUpdatedAt int64  `json:"last_updated_at,omitempty"`
+	// JoinedInto is set on a joined project only (Store.JoinedAliases): a
+	// request for ID goes to this project.
+	JoinedInto string `json:"joined_into,omitempty"`
 }
 
 // ListProjects returns every live (non-deleted) project plus a memory count

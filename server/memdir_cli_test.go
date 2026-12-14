@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // memRepo is a git repository that a test works in, with a temporary store
@@ -121,7 +122,7 @@ func TestInitSaveLoadVerbs(t *testing.T) {
 		t.Fatalf("init: exit %d\n%s\n%s", code, out, errText)
 	}
 	files := dirSnapshot(t, r.root)
-	for _, rel := range []string{memDirMarker, memDirAttributes, "decisions/use_wal.md", "todo/ship.md"} {
+	for _, rel := range []string{memDirMarker, memDirAttributes, "alpha/decisions/use_wal.md", "alpha/todo/ship.md"} {
 		if files[rel] == "" {
 			t.Fatalf("init did not make %s: %v", rel, files)
 		}
@@ -136,7 +137,7 @@ func TestInitSaveLoadVerbs(t *testing.T) {
 
 	// A second init makes nothing and changes nothing.
 	code, out = runCLI(t, "init")
-	if code != 0 || !strings.Contains(out, "save demo_repo: 0 added, 0 updated, 0 deleted, 2 unchanged") {
+	if code != 0 || !strings.Contains(out, "load demo_repo: 0 new, 0 updated, 0 deleted, 2 unchanged") || strings.Contains(out, "save demo_repo") {
 		t.Fatalf("second init: exit %d\n%s", code, out)
 	}
 	if after := dirSnapshot(t, r.root); !reflect.DeepEqual(after, files) {
@@ -154,7 +155,7 @@ func TestInitSaveLoadVerbs(t *testing.T) {
 	// A second machine has an empty store and the same directory.
 	other := filepath.Join(t.TempDir(), "other.db")
 	t.Setenv("MEMSTATE_DB", other)
-	if code, out = runCLI(t, "load"); code != 0 || !strings.Contains(out, "load demo_repo: 3 restored") {
+	if code, out = runCLI(t, "load"); code != 0 || !strings.Contains(out, "load demo_repo: 3 new") || strings.Contains(out, "not in the store") {
 		t.Fatalf("load: exit %d\n%s", code, out)
 	}
 	if got := liveKeypaths(t, other, "demo_repo"); !reflect.DeepEqual(got, []string{"decisions.use_wal", "notes.a", "todo.ship"}) {
@@ -166,45 +167,46 @@ func TestInitSaveLoadVerbs(t *testing.T) {
 	}
 	// A memory that is equal in the file and in the store is "unchanged".
 	// It is not "kept (local newer)", which is for a store that wins.
-	if code, out = runCLI(t, "load"); code != 0 || !strings.Contains(out, "load demo_repo: 0 restored, 0 updated, 0 deleted, 3 unchanged, 0 kept (local newer)") || r.backfills != 1 {
+	if code, out = runCLI(t, "load"); code != 0 || !strings.Contains(out, "load demo_repo: 0 new, 0 updated, 0 deleted, 3 unchanged") || r.backfills != 1 {
 		t.Fatalf("second load: exit %d, %d backfills\n%s", code, r.backfills, out)
 	}
 	// --project names the project when the directory name gives another.
-	if code, out = runCLI(t, "load", "--project", "renamed_clone"); code != 0 || !strings.Contains(out, "load renamed_clone: 3 restored") {
+	if code, out = runCLI(t, "load", "--project", "renamed_clone"); code != 0 || !strings.Contains(out, "load renamed_clone: 3 new") {
 		t.Fatalf("load --project: exit %d\n%s", code, out)
 	}
 }
 
-func TestInitByHost(t *testing.T) {
-	r := useMemRepo(t, "host-repo")
-	seedMemory(t, r.db, "host_repo", "decisions.use_wal", "WAL")
-	code, out := runCLI(t, "init", "--by-host")
-	if code != 0 || !strings.Contains(out, "alpha/") {
-		t.Fatalf("init --by-host: exit %d\n%s", code, out)
+// A directory of format 1 refuses save and load and names init, and init
+// converts it: the old rule (the newest file wins) one last time, then the
+// files of format 2 below the host directory of this machine.
+func TestInitConvertsFormat1(t *testing.T) {
+	r := useMemRepo(t, "old-repo")
+	seedMemory(t, r.db, "old_repo", "notes.local", "only here")
+	if err := writeMemDirConfig(r.root, memDirConfig{Format: memDirFormat, FormatVersion: memDirFormatOld}); err != nil {
+		t.Fatal(err)
+	}
+	old := "---\nkeypath: \"decisions.use_wal\"\nupdated: \"2026-12-08T14:03:22Z\"\n---\nWAL\n"
+	if err := os.MkdirAll(filepath.Join(r.root, "decisions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.root, "decisions", "use_wal.md"), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"save", "load"} {
+		if code, _, errText := runCLIErr(t, verb); code != 1 || !strings.Contains(errText, "memstate init") {
+			t.Fatalf("%s on format 1: exit %d, %q", verb, code, errText)
+		}
+	}
+	code, out, errText := runCLIErr(t, "init")
+	if code != 0 || !strings.Contains(out, "convert to format 2") || !strings.Contains(out, "save old_repo: 2 added") {
+		t.Fatalf("init: exit %d\n%s\n%s", code, out, errText)
 	}
 	files := dirSnapshot(t, r.root)
-	if files["alpha/decisions/use_wal.md"] == "" || !strings.Contains(files[memDirMarker], `"by_host": true`) {
-		t.Fatalf("the file must be below the host directory: %v", files)
+	if _, ok := files["decisions/use_wal.md"]; ok || files["alpha/decisions/use_wal.md"] == "" || files["alpha/notes/local.md"] == "" {
+		t.Fatalf("files after the conversion: %v", files)
 	}
-	// The marker holds the layout, so a later init needs no flag.
-	if code, _ := runCLI(t, "init"); code != 0 {
-		t.Fatalf("init on a by-host directory: exit %d", code)
-	}
-	if after := dirSnapshot(t, r.root); !reflect.DeepEqual(after, files) {
-		t.Fatalf("a second init changed the directory:\n%v\n%v", files, after)
-	}
-
-	// Each machine must use one layout: the flag cannot change it later.
-	flat := useMemRepo(t, "flat-repo")
-	if code, _ := runCLI(t, "init"); code != 0 {
-		t.Fatalf("init: exit %d", code)
-	}
-	code, _, errText := runCLIErr(t, "init", "--by-host")
-	if code != 1 || !strings.Contains(errText, "--by-host") {
-		t.Fatalf("--by-host on a directory without it: exit %d, %q", code, errText)
-	}
-	if cfg, err := readMemDirConfig(flat.root); err != nil || cfg.ByHost {
-		t.Fatalf("the marker changed: %+v err=%v", cfg, err)
+	if cfg, err := readMemDirConfig(r.root); err != nil || cfg.FormatVersion != memDirFormatVersion {
+		t.Fatalf("marker: %+v err=%v", cfg, err)
 	}
 }
 
@@ -253,7 +255,7 @@ func TestLoadVerbNamesABadFile(t *testing.T) {
 	if code, _ := runCLI(t, "init"); code != 0 {
 		t.Fatalf("init: exit %d", code)
 	}
-	path := filepath.Join(r.root, "notes", "a.md")
+	path := filepath.Join(r.root, "alpha", "notes", "a.md")
 	if err := os.WriteFile(path, []byte("<<<<<<< HEAD\ntext\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +362,7 @@ func TestSaveGitHookStagesTheDirectory(t *testing.T) {
 	if code != 0 || out != "" || errText != "" {
 		t.Fatalf("save --git-hook with no change must print nothing: exit %d, %q, %q", code, out, errText)
 	}
-	want := ".memstate/.gitattributes\n.memstate/memstate.json\n.memstate/notes/a.md"
+	want := ".memstate/.gitattributes\n.memstate/alpha/notes/a.md\n.memstate/memstate.json"
 	if staged := r.gitOut(t, "diff", "--cached", "--name-only"); staged != want {
 		t.Fatalf("staged:\n%s\nwant:\n%s", staged, want)
 	}
@@ -369,7 +371,7 @@ func TestSaveGitHookStagesTheDirectory(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "memstate save stage_repo: 1 added") {
 		t.Fatalf("save --git-hook with a change: exit %d, %q", code, out)
 	}
-	if staged := r.gitOut(t, "diff", "--cached", "--name-only"); !strings.Contains(staged, ".memstate/notes/b.md") {
+	if staged := r.gitOut(t, "diff", "--cached", "--name-only"); !strings.Contains(staged, ".memstate/alpha/notes/b.md") {
 		t.Fatalf("the new file is not staged: %q", staged)
 	}
 
@@ -431,7 +433,7 @@ func TestPathCommitLeavesTheIndexClean(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.gitOut(t, "commit", "-q", "README.md", "-m", "path commit")
-	if files := r.gitOut(t, "show", "--name-only", "--format=", "HEAD"); !strings.Contains(files, ".memstate/notes/b.md") {
+	if files := r.gitOut(t, "show", "--name-only", "--format=", "HEAD"); !strings.Contains(files, "/notes/b.md") {
 		t.Fatalf("the commit does not hold the new memory file:\n%s", files)
 	}
 	if status := r.gitOut(t, "status", "--porcelain"); status != "" {
@@ -505,7 +507,7 @@ func TestGitHookModeNeverStopsGit(t *testing.T) {
 
 	// A file that the verbs cannot read: the error is printed, git goes on,
 	// and the save stages nothing.
-	if err := os.WriteFile(filepath.Join(r.root, "notes", "a.md"), []byte("<<<<<<< HEAD\ntext\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(r.root, "alpha", "notes", "a.md"), []byte("<<<<<<< HEAD\ntext\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, verb := range []string{"save", "load"} {
@@ -738,5 +740,118 @@ func TestInitSaysHowToShare(t *testing.T) {
 	}
 	if code, out = runCLI(t, "init"); code != 0 || !strings.Contains(out, "Commit .memstate/ to share") {
 		t.Fatalf("init after the opt-in: exit %d\n%s", code, out)
+	}
+}
+
+// After "memstate join SRC DST" the store holds a deletion of each keypath
+// of SRC. A save of the memory directory of SRC would write those
+// deletions to files, and each other machine would delete the memories on
+// its next load, also when it does not have the moved copies in DST. So
+// the memory directory verbs refuse a joined project on this machine, in
+// each mode and also after a write revives SRC.
+func TestMemDirVerbsRefuseAJoinedProject(t *testing.T) {
+	r := useMemRepo(t, "src-repo")
+	seedMemory(t, r.db, "src_repo", "notes.a", "moved")
+	seedMemory(t, r.db, "src_repo", "notes.b", "moved too")
+	seedMemory(t, r.db, "dst", "notes.c", "already here")
+	if code, out := runCLI(t, "init"); code != 0 {
+		t.Fatalf("init: exit %d\n%s", code, out)
+	}
+	files := dirSnapshot(t, r.root)
+	if code, out := runCLI(t, "join", "src_repo", "dst", "--yes"); code != 0 {
+		t.Fatalf("join: exit %d\n%s", code, out)
+	}
+	check := func(when string) {
+		t.Helper()
+		for _, args := range [][]string{{"save"}, {"load"}, {"init"}, {"merge"}, {"merge", "--json"}} {
+			code, _, errText := runCLIErr(t, args...)
+			if code != 1 || !strings.Contains(errText, "joined into dst") {
+				t.Errorf("%s, %s: exit %d, %q", when, args[0], code, errText)
+			}
+		}
+		for _, verb := range []string{"save", "load"} {
+			code, out, errText := runCLIErr(t, verb, "--git-hook")
+			if code != 0 || out != "" || !strings.Contains(errText, "joined into dst") {
+				t.Errorf("%s, %s --git-hook: exit %d, %q, %q", when, verb, code, out, errText)
+			}
+		}
+		if after := dirSnapshot(t, r.root); !reflect.DeepEqual(after, files) {
+			t.Fatalf("%s: the directory changed:\n%v\n%v", when, files, after)
+		}
+		if got := liveKeypaths(t, r.db, "src_repo"); len(got) > 1 {
+			t.Fatalf("%s: a verb brought the joined memories back: %v", when, got)
+		}
+	}
+	if _, _, errText := runCLIErr(t, "save"); !strings.Contains(errText, "memstate init --hooks --project dst") {
+		t.Errorf("the refusal does not name the way to sync dst: %q", errText)
+	}
+	check("after the join")
+	// A session in the directory of SRC writes, and the write revives SRC.
+	seedMemory(t, r.db, "src_repo", "notes.later", "new")
+	check("after a write revived the project")
+	if got := liveKeypaths(t, r.db, "dst"); !reflect.DeepEqual(got, []string{"notes.a", "notes.b", "notes.c"}) {
+		t.Fatalf("dst: %v", got)
+	}
+}
+
+// The refusal of a joined project names "memstate init --hooks --project
+// DST" for a clone that holds the memories of DST. That clone has the files
+// of SRC, and a conflict of the join kept the version of DST: after the
+// init the store keeps that version and the files hold it.
+func TestAJoinedCloneSyncsTheProjectOfTheJoin(t *testing.T) {
+	r := useMemRepo(t, "src-repo")
+	seedMemory(t, r.db, "src_repo", "notes.a", "src version")
+	seedMemory(t, r.db, "src_repo", "notes.b", "moved")
+	if code, out := runCLI(t, "init"); code != 0 {
+		t.Fatalf("init: exit %d\n%s", code, out)
+	}
+	time.Sleep(1100 * time.Millisecond) // format 1 compares times in seconds
+	seedMemory(t, r.db, "dst", "notes.a", "dst version")
+	if code, out := runCLI(t, "join", "src_repo", "dst", "--yes", "--newest"); code != 0 {
+		t.Fatalf("join: exit %d\n%s", code, out)
+	}
+	code, out, errText := runCLIErr(t, "init", "--hooks", "--project", "dst")
+	if code == 1 && strings.Contains(errText, "does not run hooks from its config") {
+		t.Skip("this git has no config hooks")
+	}
+	if code != 0 {
+		t.Fatalf("init --hooks --project dst: exit %d\n%s\n%s", code, out, errText)
+	}
+	if got := r.gitOut(t, "config", "--local", "--get-all", "hook.memstate-save.command"); !strings.HasSuffix(got, " save --git-hook --project 'dst'") {
+		t.Fatalf("save hook: %q", got)
+	}
+	for _, args := range [][]string{{"save", "--project", "dst"}, {"load", "--project", "dst"}, {"load", "--git-hook", "--project", "dst"}} {
+		if code, _, errText := runCLIErr(t, args...); code != 0 || strings.Contains(errText, "joined") {
+			t.Fatalf("%v: exit %d, %q", args, code, errText)
+		}
+	}
+	s, err := OpenStore(r.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if m, err := s.GetLatest("dst", "notes.a"); err != nil || m == nil || m.Content != "dst version" {
+		t.Fatalf("dst notes.a: %+v, %v", m, err)
+	}
+	if got := liveKeypaths(t, r.db, "dst"); !reflect.DeepEqual(got, []string{"notes.a", "notes.b"}) {
+		t.Fatalf("dst: %v", got)
+	}
+	var dstFile bool
+	err = filepath.WalkDir(r.root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".md") {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(b), "src version") {
+			t.Errorf("%s holds the version of SRC", p)
+		}
+		dstFile = dstFile || strings.Contains(string(b), "dst version")
+		return nil
+	})
+	if err != nil || !dstFile {
+		t.Fatalf("no file holds the version of dst: %v", err)
 	}
 }

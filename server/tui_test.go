@@ -1003,3 +1003,25 @@ func TestUIKeysProperty(t *testing.T) {
 		}
 	})
 }
+
+// The browser follows the alias of a joined project, as the other read
+// verbs do.
+func TestUIFollowsTheAliasOfAJoinedProject(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "store.db")
+	seedMemory(t, db, "old_dir", "notes.a", "moved fact")
+	seedMemory(t, db, "new_dir", "notes.b", "kept fact")
+	s, err := OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joinAll(t, s, "old_dir", "new_dir")
+	s.Close()
+	b, project, err := openUIBackend(cliOpts{db: db}, "old_dir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.store.Close()
+	if project != "new_dir" {
+		t.Fatalf("project = %q, want new_dir", project)
+	}
+}

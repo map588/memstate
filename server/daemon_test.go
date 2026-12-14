@@ -283,6 +283,35 @@ func TestUnknownCommandIsRefused(t *testing.T) {
 	}
 }
 
+// Each verb of the CLI usage also works as "memstated <verb>". main keeps
+// its own list of those verbs, and "memstated repo-key" was missing from it
+// when the verb was new (2026-12-13).
+func TestEachCLIVerbRunsThroughTheDaemonBinary(t *testing.T) {
+	var usage bytes.Buffer
+	printCLIUsage(&usage)
+	verbs := regexp.MustCompile(`(?m)^  memstate ([a-z-]+)`).FindAllStringSubmatch(usage.String(), -1)
+	if len(verbs) < 10 {
+		t.Fatalf("usage lists %d verbs:\n%s", len(verbs), usage.String())
+	}
+	bin := buildDaemon(t)
+	dir := t.TempDir()
+	for _, v := range verbs {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cmd := exec.CommandContext(ctx, bin, v[1], "--no-such-flag")
+		cmd.Dir = dir
+		cmd.Env = append(cleanEnv(),
+			"MEMSTATE_DB="+filepath.Join(dir, "t.db"),
+			"MEMSTATE_NO_UPDATE_CHECK=1",
+			"MEMSTATE_CONFIG=off",
+		)
+		out, _ := cmd.CombinedOutput()
+		cancel()
+		if strings.Contains(string(out), "unknown command") || strings.Contains(string(out), "MEMSTATE_READY") {
+			t.Errorf("memstated %s: %s", v[1], out)
+		}
+	}
+}
+
 // TestExplicitAddrDoubleStart: the old shared-daemon guards are still live
 // when someone opts into --addr. Second `memstated --addr X` against a live
 // first instance exits 0 with an "already running" diagnostic.

@@ -293,3 +293,36 @@ func TestInstallBundleRollsBack(t *testing.T) {
 		t.Errorf("root holds %d entries, want the 4 of the old install", len(entries))
 	}
 }
+
+// A rollback whose move fails too says so, and names the entry that stays
+// aside. Before 2026-12-13 the error named only the first failure, and the
+// user did not learn that the install had no client directory.
+func TestInstallBundleReportsAFailedRollback(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, oldInstall)
+	staged := filepath.Join(t.TempDir(), "staged")
+	writeTree(t, staged, map[string]string{"client/dist/index.js": "new proxy", "skill/SKILL.md": "new skill"})
+	prev := moveEntry
+	calls := 0
+	moveEntry = func(from, to string) error {
+		calls++
+		// 1: the old client goes aside, 2: the new client moves in,
+		// 3: the old skill fails, 4: the old client fails to come back.
+		if calls == 3 || calls == 4 {
+			return errors.New("the file is in use")
+		}
+		return prev(from, to)
+	}
+	t.Cleanup(func() { moveEntry = prev })
+	err := installBundle(staged, root)
+	if err == nil {
+		t.Fatal("installBundle reported no error")
+	}
+	aside := filepath.Join(root, "client.old")
+	if msg := err.Error(); !strings.Contains(msg, "rollback failed") || !strings.Contains(msg, aside) || !strings.Contains(msg, "install script") {
+		t.Errorf("error = %q, want the failed rollback and %s", msg, aside)
+	}
+	if got := readFile(t, filepath.Join(aside, "dist", "index.js")); got != "old proxy" {
+		t.Errorf("the old client at %s: %q", aside, got)
+	}
+}
