@@ -127,6 +127,18 @@ jobs:
           export MEMSTATE_DOWNLOAD_URL=http://127.0.0.1:8000 MEMSTATE_SETUP=0 MEMSTATE_INSTALL_SKILL=1 MEMSTATE_GIT_IGNORE=1
           cat install.sh | bash
           cat install.sh | bash
+          # A config.env that names the daemon of an old release. The check
+          # of the install must start the new daemon, not attach to that one.
+          python3 -I scripts/old-daemon.py 8001 &
+          old=$!
+          for _ in $(seq 50); do curl -fsS -o /dev/null http://127.0.0.1:8001/health && break; sleep 0.2; done
+          mkdir -p "$HOME/.memstate"
+          printf 'MEMSTATE_ADDR=127.0.0.1:8001\n' > "$HOME/.memstate/config.env"
+          cat install.sh | bash 2>&1 | tee "$RUNNER_TEMP/old-daemon.log"
+          kill $old
+          rm "$HOME/.memstate/config.env"
+          version="$(sed -n 's/.*healthVersion *= *"\(.*\)"/\1/p' server/main.go)"
+          grep -q "check passed: memstate-mcp started memstated v$version\$" "$RUNNER_TEMP/old-daemon.log"
           # The git ignore step ran on each install and left one rule.
           git init -q "$RUNNER_TEMP/ignore-check"
           mkdir "$RUNNER_TEMP/ignore-check/.memstate"
@@ -176,8 +188,24 @@ jobs:
             $env:MEMSTATE_GIT_IGNORE = '1'
             Get-Content -Raw install.ps1 | Invoke-Expression
             Get-Content -Raw install.ps1 | Invoke-Expression
+            # A config.env that names the daemon of an old release. The check
+            # of the install must start the new daemon, not attach to that one.
+            $old = Start-Process python -ArgumentList '-I', 'scripts\old-daemon.py', '8001' -NoNewWindow -PassThru
+            foreach ($i in 1..50) {
+              try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8001/health | Out-Null; break } catch { Start-Sleep -Milliseconds 200 }
+            }
+            $memDir = Join-Path $env:USERPROFILE '.memstate'
+            New-Item -ItemType Directory -Force $memDir | Out-Null
+            $config = Join-Path $memDir 'config.env'
+            [IO.File]::WriteAllText($config, "MEMSTATE_ADDR=127.0.0.1:8001`n")
+            $log = & { Get-Content -Raw install.ps1 | Invoke-Expression } *>&1 | Out-String
+            Write-Host $log
+            Remove-Item $config
+            $version = (Select-String -Path server\main.go -Pattern 'healthVersion\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+            if ($log -notmatch [regex]::Escape("check passed: memstate-mcp started memstated v$version")) { throw "the check of install.ps1 did not report v$version" }
           } finally {
             Stop-Process -Id $server.Id -ErrorAction SilentlyContinue
+            if ($old) { Stop-Process -Id $old.Id -ErrorAction SilentlyContinue }
           }
           $serverDir = Join-Path $env:LOCALAPPDATA 'Programs\memstate\server'
           $userPath = (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames')

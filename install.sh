@@ -261,10 +261,12 @@ main() {
   log "linked memstated, memstate and memstate-mcp in $INSTALL_DIR"
 
   # The proxy starts its own daemon on a scratch DB. The check never uses
-  # the DB, the log or the shared daemon of the user.
+  # the DB, the log or the shared daemon of the user. MEMSTATE_CONFIG=off
+  # keeps the proxy from reading config.env: a MEMSTATE_ADDR there made the
+  # check attach to the running daemon, so it checked the old binary.
   local out
   mkdir "$tmp/smoke"
-  if ! out="$(env -u MEMSTATE_ADDR -u MEMSTATE_BIN \
+  if ! out="$(env -u MEMSTATE_ADDR -u MEMSTATE_BIN MEMSTATE_CONFIG=off \
       MEMSTATE_DB="$tmp/smoke/memstate.db" MEMSTATE_NO_UPDATE_CHECK=1 \
       node "$ROOT/client/dist/index.js" --test </dev/null 2>&1)"; then
     printf '%s\n' "$out" >&2

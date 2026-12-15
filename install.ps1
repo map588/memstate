@@ -348,11 +348,14 @@
 
         # The proxy starts its own daemon on a scratch DB. The check never
         # uses the DB, the log or the shared daemon of the user.
+        # MEMSTATE_CONFIG=off keeps the proxy from reading config.env: a
+        # MEMSTATE_ADDR there made the check attach to the running daemon,
+        # so it checked the old binary.
         $mcp = Join-Path $Root 'client\dist\index.js'
         $smoke = Join-Path $tmp 'smoke'
         New-Item -ItemType Directory -Path $smoke | Out-Null
         $check = Invoke-Captured $node @($mcp, '--test') `
-            -Set @{ MEMSTATE_DB = (Join-Path $smoke 'memstate.db'); MEMSTATE_NO_UPDATE_CHECK = '1' } `
+            -Set @{ MEMSTATE_DB = (Join-Path $smoke 'memstate.db'); MEMSTATE_NO_UPDATE_CHECK = '1'; MEMSTATE_CONFIG = 'off' } `
             -Unset @('MEMSTATE_ADDR', 'MEMSTATE_BIN')
         if ($check.Code -ne 0) {
             Write-Host $check.Output
