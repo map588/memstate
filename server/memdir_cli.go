@@ -751,3 +751,68 @@ func cliGitignore(args []string) int {
 		memDirIgnoreLine, path, memDirIgnoreLine)
 	return 0
 }
+
+// memDirSetting turns the memory directory verbs on: init, save, load,
+// merge and repo-key. The value is "on" or "off", and a machine with no
+// value has the verbs off (user decision 2026-12-15: a user opts in). A
+// person who runs a verb that is off gets the command that turns it on.
+// A git hook of an earlier "init --hooks" ends with exit 0: silent when
+// the value is "off", and with one line when there is no value and the
+// repository has a memory directory, so that an upgrade does not stop a
+// sync with no message.
+const memDirSetting = "MEMSTATE_MEMDIR"
+
+// memDirOnHelp is the command that turns the memory directory verbs on.
+const memDirOnHelp = "memstated config set " + memDirSetting + " on"
+
+// memDirGate runs before a memory directory verb. It gives the exit code
+// and true when the verb must not run.
+func memDirGate(verb string, args []string) (int, bool) {
+	value := os.Getenv(memDirSetting)
+	if value == "on" {
+		return 0, false
+	}
+	hook := false
+	for _, a := range args {
+		switch strings.TrimLeft(a, "-") {
+		case "h", "help":
+			if strings.HasPrefix(a, "-") {
+				return 0, false // the help text of the verb
+			}
+		case "git-hook", "git-hook=true":
+			if strings.HasPrefix(a, "-") {
+				hook = true
+			}
+		}
+	}
+	if value != "" && value != "off" {
+		fmt.Fprintf(cliErr, "memstate %s: %s is %q; the value is on or off: %s\n", verb, memDirSetting, value, memDirOnHelp)
+		if hook {
+			return 0, true
+		}
+		return 1, true
+	}
+	if !hook {
+		fmt.Fprintf(cliErr, "memstate %s: memory directories are off on this machine. To turn them on: %s\n", verb, memDirOnHelp)
+		return 1, true
+	}
+	if value == "" {
+		if root, ok := repoRoot(cwdOrEmpty()); ok {
+			if _, err := os.Stat(filepath.Join(root, memDirName)); err == nil {
+				fmt.Fprintf(cliErr, "memstate %s: skipped %s/, because memory directories are off on this machine. "+
+					"To turn them on: %s. To keep them off with no message: memstated config set %s off\n",
+					verb, memDirName, memDirOnHelp, memDirSetting)
+			}
+		}
+	}
+	return 0, true
+}
+
+// cwdOrEmpty gives the working directory, or "" when it is not known.
+func cwdOrEmpty() string {
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	return wd
+}

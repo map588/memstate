@@ -19,6 +19,13 @@
 #                           (default: run it in an interactive session)
 #   MEMSTATE_INSTALL_SKILL  1 installs the Claude Code skill and hooks, 0 skips
 #                           them (default: ask in an interactive session)
+#   MEMSTATE_MEMDIR         on uses memory directories (.memstate/ in git
+#                           repositories, shared through git), off does not.
+#                           The script writes the value to config.env. Default:
+#                           the value in config.env, else ask in an interactive
+#                           session, else off. When off, the script does not
+#                           install the memstate-merge skill and skips the git
+#                           ignore step.
 #   MEMSTATE_GIT_IGNORE     1 adds .memstate/ to the global ignore file of git,
 #                           0 skips it (default: ask in an interactive session)
 #   MEMSTATE_DOWNLOAD_URL   http(s) directory that holds the release assets;
@@ -66,6 +73,48 @@
         if ($value -and $value -ne '0' -and $value -ne '1') {
             Fail "$Name must be 0 or 1, not '$value'"
         }
+        return $value
+    }
+
+    # Get-OnOff gives the value of the variable named $Name: on, off or ''.
+    function Get-OnOff([string]$Name) {
+        $value = [Environment]::GetEnvironmentVariable($Name)
+        if ($value -and $value -ne 'on' -and $value -ne 'off') {
+            Fail "$Name must be on or off, not '$value'"
+        }
+        return $value
+    }
+
+    # Select-MemDir gives on or off: memory directories on this machine. The
+    # value comes from MEMSTATE_MEMDIR (the script writes it to config.env),
+    # else from config.env, else from a question in an interactive session
+    # (the script writes the answer). With none of these it is off, and
+    # config.env stays without a value, which means off.
+    function Select-MemDir([string]$Exe) {
+        $path = (Invoke-Captured $Exe @('config', 'path')).Output.Trim()
+        $value = 'off'
+        if ($memdirChoice) {
+            $value = $memdirChoice
+            $set = Invoke-Captured $Exe @('config', 'set', 'MEMSTATE_MEMDIR', $value)
+            if ($set.Code -ne 0) { Fail "memstated config set failed: $($set.Output)" }
+            Say "memory directories are $value (MEMSTATE_MEMDIR in $path)"
+            return $value
+        }
+        if (Test-Path -LiteralPath $path) {
+            $line = Select-String -LiteralPath $path -Pattern '^\s*(export\s+)?MEMSTATE_MEMDIR\s*=\s*["'']?([^"''\s]*)' | Select-Object -First 1
+            if ($line) {
+                if ($line.Matches[0].Groups[2].Value -eq 'on') { $value = 'on' }
+                Say "memory directories are $value (MEMSTATE_MEMDIR in $path)"
+                return $value
+            }
+        }
+        if (Test-Interactive) {
+            $answer = Read-Host 'Use memory directories? memstate init then keeps the memories of a git repository in .memstate/, and git shares them between your machines. With no, save and load stop in each repository that has a .memstate/ already. [y/N]'
+            if ($answer -match '^[Yy]') { $value = 'on' }
+            $set = Invoke-Captured $Exe @('config', 'set', 'MEMSTATE_MEMDIR', $value)
+            if ($set.Code -ne 0) { Fail "memstated config set failed: $($set.Output)" }
+        }
+        Say "memory directories are $value. To change it: memstated config set MEMSTATE_MEMDIR on (or off)"
         return $value
     }
 
@@ -190,10 +239,12 @@
             Copy-Item -LiteralPath $rectifySource -Destination $rectifyDir -Recurse
         }
         # The merge skill came after v0.13.2, so an older release has none.
+        # It works on memory directories, so a machine with them off does
+        # not get it.
         $mergeSource = Join-Path $Root 'skill-merge'
         $mergeDir = Join-Path $ClaudeHome 'skills\memstate-merge'
-        if (Test-Path -LiteralPath $mergeSource) {
-            if (Test-Path -LiteralPath $mergeDir) { Remove-Item -LiteralPath $mergeDir -Recurse -Force }
+        if (Test-Path -LiteralPath $mergeDir) { Remove-Item -LiteralPath $mergeDir -Recurse -Force }
+        if ((Test-Path -LiteralPath $mergeSource) -and $memdir -ne 'off') {
             Copy-Item -LiteralPath $mergeSource -Destination $mergeDir -Recurse
         }
         Say "installed the skill in $skillDir"
@@ -234,6 +285,7 @@
     $setupChoice = Get-Choice 'MEMSTATE_SETUP'
     $skillChoice = Get-Choice 'MEMSTATE_INSTALL_SKILL'
     $gitIgnoreChoice = Get-Choice 'MEMSTATE_GIT_IGNORE'
+    $memdirChoice = Get-OnOff 'MEMSTATE_MEMDIR'
 
     # Windows 11 on ARM64 runs the x64 build.
     $arch = $env:PROCESSOR_ARCHITECTURE
@@ -396,6 +448,14 @@
             Say 'to connect memstate to your MCP clients, run: memstate-mcp setup'
         }
 
+        # $memdir is on or off: memory directories on this machine. A release
+        # from before MEMSTATE_MEMDIR has the verbs on, and the script then
+        # keeps the steps of that release (the value 'release').
+        $daemonExe = Join-Path $ServerDir 'memstated.exe'
+        $daemonHelp = (Invoke-Captured $daemonExe @('--help')).Output
+        $memdir = 'release'
+        if ($daemonHelp -match 'MEMSTATE_MEMDIR') { $memdir = Select-MemDir $daemonExe }
+
         if ($skillChoice -eq '1') {
             Install-Skill
         } elseif (-not $skillChoice) {
@@ -419,9 +479,8 @@
         # in its .gitignore. It asks only in a terminal; without one it says
         # how to make the change. A release from before the verb does not
         # have it, and the help text says if the verb is there.
-        if ($gitIgnoreChoice -ne '0') {
-            $daemonExe = Join-Path $ServerDir 'memstated.exe'
-            if ((Invoke-Captured $daemonExe @('--help')).Output -notmatch 'gitignore') {
+        if ($memdir -ne 'off' -and $gitIgnoreChoice -ne '0') {
+            if ($daemonHelp -notmatch 'gitignore') {
                 Say "this release has no 'memstate gitignore'. Skipped the git ignore step."
             } else {
                 if ($gitIgnoreChoice -ne '1' -and (Test-Interactive)) {

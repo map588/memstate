@@ -534,6 +534,8 @@ Environment:
   MEMSTATE_RERANK_URL     default for --rerank-url (the embedding URL)
   MEMSTATE_RERANK_TIMEOUT default for --rerank-timeout (15s)
   MEMSTATE_NO_UPDATE_CHECK  set to disable the daemon's daily release check
+  MEMSTATE_MEMDIR         on: the memory directory verbs (init, save, load, merge,
+                          repo-key) run; off or unset: they refuse
 `)
 }
 

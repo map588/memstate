@@ -69,6 +69,7 @@ Stop and tell the user when the command fails with one of these:
 | `no key` and `repo-key --set` | The user runs `memstate repo-key --set` in a terminal and pastes the key. You do not see the key. |
 | `joined` and `init --hooks --project` | The project of this directory was joined into another. Give the user the command of the message. |
 | `run "memstate init"` | The repository has no memory directory. There is nothing to merge. |
+| `memory directories are off` | The user turned memory directories off on this machine, or never turned them on. Do not turn them on yourself: give the user the command of the message. |
 
 ## 2. Read the plan
 

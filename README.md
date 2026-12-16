@@ -39,11 +39,17 @@ The script does these steps:
 3. In a terminal, it runs `memstate-mcp setup`. Setup finds Claude Code,
    Claude Desktop, Cursor and Windsurf, asks for the embedding model, and
    asks before it changes a config.
-4. It asks whether to install the Claude Code skill and hooks (see
-   below).
-5. It asks whether to add `.memstate/` to the global ignore file of git
-   (`memstate gitignore`), so that each repository keeps its memories on
-   this machine until the repository opts in.
+4. It asks whether to use memory directories (`.memstate/` in git
+   repositories, see [Memories in the repository](#memories-in-the-repository-memstate-init)),
+   and writes the answer to `~/.memstate/config.env` as `MEMSTATE_MEMDIR`.
+   Without a terminal, and with no value in the file, they are off.
+5. It asks whether to install the Claude Code skill and hooks (see
+   below). With memory directories off, it does not install the
+   `memstate-merge` skill.
+6. With memory directories on, it asks whether to add `.memstate/` to the
+   global ignore file of git (`memstate gitignore`), so that each
+   repository keeps its memories on this machine until the repository opts
+   in.
 
 Where the files go:
 
@@ -61,6 +67,8 @@ Set these environment variables to change what the script does:
 - `MEMSTATE_INSTALL_DIR` changes the directory for the links (macOS, Linux).
 - `MEMSTATE_SETUP=0` or `1` skips or runs `memstate-mcp setup` with no prompt.
 - `MEMSTATE_INSTALL_SKILL=0` or `1` skips or installs the skill with no prompt.
+- `MEMSTATE_MEMDIR=on` or `off` turns memory directories on or off with no
+  prompt, and the script writes the value to `config.env`.
 - `MEMSTATE_GIT_IGNORE=0` or `1` skips or runs `memstate gitignore` with no
   prompt. The verb keeps the memory directory of each repository on this
   machine until the repository opts in (see
@@ -640,6 +648,11 @@ running daemon  127.0.0.1:8765   pid 4242   started as: memstated --addr 127.0.0
   -> `memstated restart` starts a daemon from the config above; flags it was started with still win
 ```
 
+`MEMSTATE_MEMDIR` is `on` or `off` and turns the memory directory verbs
+on (`memstate init`, `save`, `load`, `merge`, `repo-key`). With no
+value they are off. The daemon does not read it, so a change needs no
+restart.
+
 `memstated config set KEY VALUE` and `memstated config unset KEY` edit
 the file; `memstated restart` applies it to a running daemon. A restart
 or upgrade replays the flags the old daemon was started with and reads
@@ -656,6 +669,7 @@ setting that changed. `MEMSTATE_CONFIG` names another file, and
 | Daemon log | `memstated.log` next to the DB (default `~/.memstate/memstated.log`) |
 | Shared daemon address | `~/.memstate/daemon.addr`, next to the DB. A `--addr` daemon writes it at startup and removes it at shutdown. |
 | Memory directory | `.memstate/` at the top of a repository, after `memstate init`: one text file for each memory of the project, for git. See [Memories in the repository](#memories-in-the-repository-memstate-init). |
+| Memory directories on or off | off (set `MEMSTATE_MEMDIR` to `on` or `off`: `memstated config set MEMSTATE_MEMDIR on`) |
 | Embedding URL | `http://127.0.0.1:11434` (override with `MEMSTATE_EMBEDDING_URL` or `--embedding-url`). A URL that ends in `/v1` selects an OpenAI-compatible API. |
 | Embed model | `nomic-embed-text` (override with `MEMSTATE_EMBED_MODEL` or `--embed-model`) |
 | Embed timeout | `60s` per embedding call (override with `MEMSTATE_EMBED_TIMEOUT` or `--embed-timeout`). Must cover a cold model load: a 4B model needs about 20s on first use. |
@@ -936,7 +950,24 @@ memstate completions zsh > "${fpath[1]}/_memstate"
 
 The store is one SQLite file on one machine. To share the memories of a
 project with your other machines, put a text copy of them into the
-repository and let git carry it:
+repository and let git carry it.
+
+Memory directories are off until you turn them on on each machine. The
+install script asks; to change the answer later:
+
+```bash
+memstated config set MEMSTATE_MEMDIR on    # or off
+```
+
+With the setting not `on`, `init`, `save`, `load`, `merge` and
+`repo-key` refuse and print that command. The git hooks of an earlier
+`memstate init --hooks` do nothing: with `off` they say nothing, and with
+no value they print one line in a repository that has a `.memstate/`.
+The index hook (`git reset -q -- .memstate`) is a plain git command and
+still runs after each commit, as before: it sets the index entries of
+`.memstate/` to those of the commit. A repository of other
+people that holds a `.memstate/` changes nothing on your machine: only
+`memstate load` reads the directory.
 
 ```bash
 memstate init            # make .memstate/ in this repository, then load and save

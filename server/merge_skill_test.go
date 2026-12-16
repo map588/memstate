@@ -59,7 +59,7 @@ func TestMergeSkillAgreesWithTheInterface(t *testing.T) {
 	}
 	for _, phrase := range []string{
 		"names no key", "names the key", "repo-key --set", "init --hooks --project", `run \"memstate init\"`,
-		"the conflict changed after the question", "not a conflict now",
+		"the conflict changed after the question", "not a conflict now", "memory directories are off",
 	} {
 		if !strings.Contains(src.String(), phrase) {
 			t.Errorf("the skill quotes %q, and no message of the code holds it", phrase)

@@ -159,7 +159,10 @@ init, save and load open the SQLite file directly and need no daemon.
                                            directory of format 1.
                                            --hooks: git saves before a commit and loads
                                            after a merge, a checkout and a rebase (local
-                                           git config of this clone, no hook file)
+                                           git config of this clone, no hook file).
+                                           init, save, load, merge and repo-key run
+                                           only with MEMSTATE_MEMDIR=on (memstated
+                                           config set MEMSTATE_MEMDIR on)
   memstate save                            write the changes of the store to the files
                                            of this machine in .memstate/
   memstate load                            save, then bring the changes of the other
@@ -217,6 +220,12 @@ func cmdCLI(args []string) int {
 		return 2
 	}
 	verb, rest := args[0], args[1:]
+	switch verb {
+	case "init", "save", "load", "merge", "repo-key":
+		if code, stop := memDirGate(verb, rest); stop {
+			return code
+		}
+	}
 	switch verb {
 	case "tree":
 		return cliTree(rest)
