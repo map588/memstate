@@ -135,17 +135,14 @@ Bash to run.
 
 ### Embeddings (optional)
 
-Semantic search needs a local embedding server. Two kinds work:
+Search by meaning needs a local embedding server. Two kinds work:
 
 - [Ollama](https://ollama.com), the default, at `http://127.0.0.1:11434`.
-- Any server with an OpenAI-compatible embeddings API, for example the
-  llama.cpp server, LM Studio, or vLLM. Its base URL ends in `/v1`, and
-  the daemon then sends `POST {url}/embeddings` with `{"model", "input"}`
-  instead of Ollama's `/api/embeddings`.
+- A server with an OpenAI-compatible embeddings API, for example the
+  llama.cpp server, LM Studio or vLLM. Its base URL ends in `/v1`.
 
-Pick the server and model once, in the settings file (see
-[Configuration](#configuration)); every later install, upgrade or
-restart keeps them:
+Pick the server and the model once. The settings file keeps them through
+each later install, upgrade and restart:
 
 ```bash
 # Ollama
@@ -161,97 +158,44 @@ memstated restart     # a running daemon applies the change
 memstated config      # shows what is in effect, and whether the daemon matches
 ```
 
-`memstate-mcp setup --embedding-url URL` writes the same keys after
-listing the models that server serves. The model name must be the one
-the server answers to (Ollama: `qwen3-embedding:4b`; llama.cpp:
-whatever `--alias` says).
+The model name must be the one that the server answers to. For llama.cpp
+that is the `--alias`. `memstate-mcp setup --embedding-url URL` lists the
+models of the server and writes the same keys.
 
-If the server does not run, memstate still works. Writes and FTS search
-are not affected. The default hybrid search returns FTS hits alone and
-sets `degraded` in the response. Explicit semantic search returns 503
-until the embedder is available.
+Without an embedding server, writes work and search matches words only.
+`MEMSTATE_OLLAMA_URL` and `--ollama-url` are old names that still work and
+print a notice.
 
-`MEMSTATE_OLLAMA_URL` and `--ollama-url` are the old names. They still
-work, print a notice, and will be removed.
+### Claude Code skills and hooks (optional)
 
-When the server rejects a long memory ("context length" from Ollama,
-"too large to process" from llama.cpp), the daemon halves the text and
-tries again.
+The install script asks whether to install them. From a clone, use
+`make install-skill` and `make uninstall-skill`. You can run the install
+again at any time: it replaces its own entries in `settings.json`.
 
-The daemon limits the embedding calls that it sends to the server at the
-same time: two for content embeds and the backfill, four for search
-queries. Many agents cannot overload one local model server, and a burst
-of writes does not make searches wait.
+| Part | What it does |
+|---|---|
+| `memstate` skill | The conventions for names and for how to write a memory so that a search finds it. |
+| `/memstate-rectify` skill | Brings the memories of one project into that form. It uses `memstate-mcp audit`. |
+| Recall hook (each prompt) | Searches the project with the text of the prompt and adds up to three memories that the session has not seen. `MEMSTATE_NO_RECALL=1` turns it off. |
+| Persist reminder (each prompt) | Points the agent to `memstate_remember` after three or more file edits. Needs `jq`. |
+| Compact hook (`/compact`, auto-compact) | Asks for a summary with one section for each decision, gotcha, todo, question and note, and stores each section as one memory. The rest goes to `task.compact.<YYYY_MM_DD>`. |
 
-### Claude Code skill and hook (optional)
+The recall hook prints the memories that match the prompt by meaning.
+Only when there is none does it print word matches, and those are
+shorter. It needs the shared daemon, so a private one
+(`MEMSTATE_CHILD=1`) is not visible to it. When the daemon runs another
+build than the hook, the hook asks one time for a restart.
 
-If you use Claude Code, the install script asks whether to install the
-bundled skill and hooks. From a clone, `make install-skill` installs
-them. The memstate skill goes to `~/.claude/skills/memstate/`, and
-three hook scripts are added. A second skill, `/memstate-rectify`, goes
-to `~/.claude/skills/memstate-rectify/`. It tells an agent to bring the
-memories of one project into the current form: it splits a memory that
-holds a list of facts, moves a memory away from the bare name of an
-area, corrects keypaths, and makes each text start with the question.
-`memstate-mcp audit` lists the memories that break the write rules, and
-it writes nothing. Two hooks run on
-UserPromptSubmit:
-
-- `memstate-persist-reminder.sh` points you to `memstate_remember`
-  after three or more file edits since your last persist.
-- `memstate-recall.sh` runs `memstated recall`. It searches the
-  current repository's memories with the prompt text (hybrid mode)
-  and injects up to three hits the model has not seen in this
-  session. It prints the hits that match the prompt by meaning; only
-  when there is none (also with no embedder) does it print word
-  matches, shorter. A shared-scope hit prints only for a match by
-  meaning. It finds the shared daemon through `MEMSTATE_ADDR` or
-  `~/.memstate/daemon.addr` (see "One daemon for all agents"). A
-  private daemon (`MEMSTATE_CHILD=1`) is not visible to the hook, and
-  the hook then prints nothing. When the daemon runs a different
-  version or build than the hook, the hook prints a notice one time
-  and asks you to restart the daemon. Set `MEMSTATE_NO_RECALL=1` to
-  turn the hook off.
-
-`configure-claude-hook.py` registers the hooks and needs Python 3. The
-hooks are bash scripts. On Windows,
-Claude Code runs hooks with Git Bash, so the install script adds the
-hooks only when it finds Git Bash. The persist reminder also needs `jq`
-and does nothing without it.
-
-The third script, `memstate-compact.sh`, runs `memstated compact-hook`
-on PreCompact and PostCompact, so a `/compact` or an auto-compact needs
-no other step:
-
-- Before the compact, it prints instructions for the summary. The
-  model writes a `## Session` part (the task, what is done with its
-  evidence, what is not done) and then one `### <topic>` section for
-  each decision, gotcha, todo item, open question and note, as many as
-  the handoff needs. The hook also lists the keypaths that the project
-  holds in those areas, so the model updates a fact under its name.
-  Text that you give to `/compact` stays in effect.
-- After the compact, it files each `###` section as one memory at
-  `decisions.<topic>`, `gotchas.<topic>`, `todo.<topic>`,
-  `questions.<topic>` or `notes.<topic>` in the session's project. A
-  memory that exists under that name is superseded, as with any write,
-  and `memstate history` shows each version. The session part goes to
-  `task.compact.<YYYY_MM_DD>` with the list of the keypaths that were
-  filed; a second compact on the same day supersedes it. The hook does
-  not write to `task.summary.<date>`, which the agent writes at the end
-  of a task, and not to an area keypath such as `decisions` itself.
-  Each memory has the topic `compact`.
-
-The compact hook starts the shared daemon when none runs, for example
-after the daemon's idle timeout. It does not create a project outside
-a git repository, and it stores nothing from the home directory or for
-a subagent. When it cannot store a part of the summary, Claude Code
-shows you the reason. The summary is the model's text: the
-instructions tell it to leave out secrets and denied tool calls, and
+The compact hook starts the daemon when none runs. It stores nothing from
+the home directory or for a subagent, and it does not create a project
+outside a git repository. When it cannot store a part of the summary,
+Claude Code shows you the reason. The summary is the text of the model:
+the instructions tell it to leave out secrets and denied tool calls, and
 the hook does not check that.
 
-`make uninstall-skill` removes the skill and the hooks. The install
-is idempotent and safe to run again. It replaces existing memstate
-entries in `settings.json` and does not duplicate them.
+Python 3 registers the hooks in `settings.json`. The hooks are bash
+scripts. On Windows, Claude Code runs them with Git Bash, so the install
+script adds them only when it finds Git Bash.
 
 ## Connect memstate to your agent
 
@@ -281,29 +225,14 @@ Restart the agent. The first proxy starts the shared storage daemon on
 `127.0.0.1:8765`. Later proxies attach to it. The daemon continues
 to run after the agent exits (see "One daemon for all agents").
 
-### Without a global install
-
-If you do not want to change PATH, skip `make install` and use
-`make build`. Then point the MCP config at the built script:
-
-```json
-{
-  "mcpServers": {
-    "memstate": {
-      "command": "node",
-      "args": ["/abs/path/to/memstate-mcp/client/dist/index.js"]
-    }
-  }
-}
-```
-
 ### Verify
 
 ```bash
 memstate-mcp --test
 ```
 
-From a clone without `make install`, run `node client/dist/index.js --test`.
+From a clone without `make install`, use `make build`, and put `node` with
+the full path of `client/dist/index.js` in the MCP config.
 
 Expected result: the proxy attaches to the shared daemon or starts one.
 It prints the daemon address, the daemon mode (`shared`, `attach` or
@@ -321,276 +250,162 @@ Pass it only to reach a different project. Keypaths use dot notation.
 | `memstate_set` | Write a short value at a keypath (`config.port = "8080"`). `host=true` adds the topic `host_<host_slug>` for a fact that holds only on this machine. |
 | `memstate_remember` | Write a markdown summary. An explicit keypath stores all content there. Without a keypath, each `## heading` becomes its own versioned memory, nested by `###` depth. |
 | `memstate_get` | Read a keypath, browse a subtree, or return the full project tree. |
-| `memstate_search` | Search current memories. `mode="hybrid"` (default) fuses an any-word FTS5 match with the semantic ranking. `mode="fts"` uses SQLite FTS5 and requires every word. `mode="semantic"` embeds the query with Ollama and ranks by cosine similarity against the embedding of each keypath's current content. All modes accept `category` and `topics` filters. |
+| `memstate_search` | Search current memories by words and meaning. Filters: `category`, `topics`, `keypath_prefix`. See [Search](#search). |
 | `memstate_history` | Return every version of a keypath, newest first, with tombstones. |
 | `memstate_delete` | Add a tombstone to a keypath. History is kept. |
 | `memstate_delete_project` | Soft-delete a project. |
 
-A useful agent loop:
+The loop for an agent:
 
-- At task start, call `memstate_get()` to load the tree. The proxy derives the project id from the repository name. The response also carries the shared scope under `shared`. Call `memstate_search(query=...)` when you do not know the exact keypath.
-- At task end, call `memstate_remember(content="## Summary\n...\n## Decisions\n...")` and let the server extract the sections.
-- Facts about the user or this machine, not about the code, go to `scope="user"`: `preferences.*`, `profile.*`, `host.<host_slug>.env.*`, `host.<host_slug>.tools.*`. The daemon rejects any other keypath there, so decisions and task summaries cannot leak into a shared store.
-- When the prompt is clearly about another subject than the directory (for example an nginx config asked from the home directory), pin the session once with `project_name`. Prefer an existing id. A new id also needs `new_project=true`. The proxy refuses a new id that looks like an existing one. On the first prompt, the recall hook prints a `<memstate-scope>` block. It shows the cwd project, whether it exists, and the other projects that the prompt matches. The recall hook follows a session pin through a per-process pin file.
-- A write creates a project only when it targets the git repository you are in, or when it carries `new_project=true`. This rule applies to the cwd project outside a repository, to an explicit `project_id`, and to a soft-deleted project. The proxy always refuses a name that resembles an existing project, and the name of your home directory. From the home directory, the proxy refuses all writes to the default project. Pin a project or use the shared scope. The same holds when the proxy was started in a system directory, such as `C:\WINDOWS\system32`, which is where a desktop app that is not itself running in a project starts its MCP servers: no default project, and the proxy's instructions say so. When the MCP client offers workspace roots, the proxy derives the default from the first root instead of its own working directory. Ids that start with `_` are reserved for the shared scope. The Python scripts apply the same rule with `--new-project`.
-- Never save a denied prompt. A denied prompt is a tool call that the user or a permission check denied.
+- At the start of a task, call `memstate_get()`. It returns the keypath
+  names of the project, and the shared scope under `shared`. Use
+  `memstate_search(query=...)` when you do not know the keypath.
+- At the end, call `memstate_remember` with the decisions, the reasons,
+  the unfinished work and the traps. One heading is one fact.
+- Never save a denied prompt. A denied prompt is a tool call that the
+  user or a permission check denied.
 
-`node client/dist/index.js init` writes rule files for several agents
-(`CLAUDE.md`, `AGENTS.md`, `.cursor/rules/`, and more). These files
-encode this loop.
+`memstate-mcp init` writes rule files with this loop for several agents
+(`CLAUDE.md`, `AGENTS.md`, `.cursor/rules/`, and more).
 
-### `memstate_remember`: write shape
+### What a write returns
 
-The tool returns `{ method, project_id, items: [{keypath, action, version, id, prior?}] }`
-for both the explicit-keypath mode and the heading-extract mode. An item
-names the write and carries no content. `prior` is the 40-word preview of
-the version that the write replaced. Search hits carry a `preview` too, and
-the agent reads the keypaths it wants with `memstate_get`. The proxy makes
-these shapes from the daemon's answers (`stored`, `superseded`), which
-`memstate set --json` prints in full.
+A write returns `action` (`created`, `superseded` or `unchanged`), the
+keypath and the version, and never the content. `prior` is a 40-word
+preview of the version that the write replaced, so the agent sees a
+conflict. `hint` gives advice when a search will not find the memory well,
+for example because it holds a list of facts.
 
-- `method` is `"explicit"` or `"headings"`.
-- `action` is `"created"`, `"superseded"`, or `"unchanged"`. `"superseded"` means a prior version existed at that keypath. `"unchanged"` means the content is identical to the current version, and no new row is written.
-- In extract mode, each `##` heading becomes a top-level keypath (`## Auth` → `auth`). This is the same tree that explicit writes use. Pass `root: "<prefix>"` to nest all sections under a prefix.
-- Common section names collapse to canonical slugs: `## TODOs` → `todo`, `## Open Questions` → `questions`, `## Files to touch` → `files`, and more.
-- The server stores prose before the first `##` under `preamble`, or under `<root>.preamble` when a root is given.
+`memstate_remember` without a keypath splits the text by headings:
 
-### `memstate_search`: hybrid mode
+- `## Auth` lands at `auth`, and `### Login` below it at `auth.login`.
+  `root="notes"` nests all sections below a prefix.
+- Usual names collapse: `## TODOs` is `todo`, `## Open Questions` is
+  `questions`, `## Files to touch` is `files`.
+- Text before the first heading lands at `preamble`.
 
-`mode="hybrid"` is the default. The daemon runs two searches. The first
-is an FTS5 match where any query word may hit, ranked by bm25. The
-second is the semantic search described below. Reciprocal rank fusion
-(k=60) merges the two lists.
-A keypath found by both searches outranks one found by only one. Each
-result carries `score` (the fused score) and `sources` (`fts`,
-`semantic`, or both). When the embedder is not configured or the query
-embedding fails, the response holds the FTS hits alone and `degraded`
-names the reason. Hybrid search never fails because Ollama is down.
+The proxy refuses three writes: a keypath that is the bare name of an
+area such as `decisions`, a keypath that is not lowercase snake_case, and
+a text with the shape of a credential. The `memstate` command does not
+refuse them, so you can store what an agent cannot.
+`memstate-mcp audit` lists the memories of a project that break these
+rules, and it writes nothing.
 
-### `memstate_search`: reranker (optional)
+### Projects
 
-A reranker is a second model that reads the query and one memory
-together and gives a relevance score. It finds the memory that answers
-the query among memories that only share words with it. The daemon has
-no reranker until you set `MEMSTATE_RERANK_MODEL`.
+The default project is the git repository you are in. A write creates a
+project only for that repository, or when the call carries
+`new_project=true`. A name that resembles an existing project is always
+refused. The home directory and system directories have no default project
+for writes, because a desktop app can start the proxy there.
 
-**Without a reranker there is no cost.** A search sends no request to a
-rerank server and does not wait for one. It gives the same hits in the
-same order as a release from before the reranker. No command prints a
-warning. `memstated config` shows the reranker as off and gives the
-commands below.
+When a prompt is about another subject than the directory, the agent pins
+the session to another project with `project_name`, one time. The recall
+hook shows which projects match the first prompt.
 
-#### Turn a reranker on
+### Shared scope
 
-1. Serve a reranker model from a server that answers `POST /v1/rerank`:
-   the llama.cpp server or vLLM. Ollama has no rerank API. A small model
-   to start with is `bge-reranker-v2-m3` (0.6 B parameters, a 440 MB
-   file as Q4_K_M, for example from `gpustack/bge-reranker-v2-m3-GGUF`
-   on Hugging Face). It works with each embedding model, also with
-   `nomic-embed-text` on Ollama:
+`scope="shared"` holds facts that are true in every repository. The daemon
+accepts only these keypaths there, so a decision about one project cannot
+leak into it: `preferences.*`, `profile.*`, `practices.*`, `lessons.*`,
+`host.<host_slug>.env.*` and `host.<host_slug>.tools.*`.
 
-   ```bash
-   llama-server -m bge-reranker-v2-m3-Q4_K_M.gguf --reranking \
-     --alias bge-reranker-v2-m3 --host 127.0.0.1 --port 8082 -ngl 99 -c 8192
-   ```
+## Search
 
-2. Give the daemon the name of the model and the address of the server.
-   The model is the name that the server gives it (`--alias`). Leave out
-   the URL when the embedding server is the same `/v1` server:
+| `mode` | What it does |
+|---|---|
+| `hybrid` (default) | Merges a match of any word with a match by meaning (reciprocal rank fusion). Each hit carries `score` and `sources`. |
+| `fts` | SQLite FTS5. Each word must match. |
+| `semantic` | Cosine similarity of the query and the current content. Drops hits below `threshold`. |
 
-   ```bash
-   memstated config set MEMSTATE_RERANK_MODEL bge-reranker-v2-m3
-   memstated config set MEMSTATE_RERANK_URL http://127.0.0.1:8082/v1
-   memstated restart
-   ```
+A hybrid search never fails because the embedding server is down: it
+returns the word matches, and `degraded` names the reason. The
+`semantic` mode returns an error then.
 
-3. Make sure that it works. `memstated config` must show the model with
-   no line that starts with `reranker      off`. A search must name the
-   model:
+The daemon embeds new content in the background after a write, and it
+fills in missing vectors at each start. It sends at most two content calls
+and four query calls at the same time, so many agents cannot overload one
+local model server. It halves a text that the server rejects as too long.
 
-   ```bash
-   memstate search --json "words of a question" | grep reranker
-   ```
+### Embedding models
 
-To turn the reranker off again: `memstated config unset
-MEMSTATE_RERANK_MODEL`, then `memstated restart`.
+Vectors are stored by model name, so a switch of the model keeps the old
+set. The daemon fills in the new set at its next start.
 
-#### What a reranker does to a search
+```bash
+memstated embed status [--watch] [--probe]           # coverage, sizes, fit of the threshold
+memstated embed rebuild --model qwen3-embedding:4b   # drop and compute one set again
+memstated embed prune --keep qwen3-embedding:4b      # delete the sets of all other models
+```
 
-With a reranker, a hybrid search sends the first 10 fused hits to the
-rerank server and orders them by score. The server gets the keypath and
-at most 1200 bytes of each memory: the part that holds the most words
-of the query, or the start of the memory when no part holds more. The response names the model in
-`reranker`, and each hit carries `rerank_score` beside `score` and
-`sources`. When the rerank server does not answer in
-`MEMSTATE_RERANK_TIMEOUT` (15s), or its answer is not complete, the
-response holds the fused order and `rerank_degraded` gives the reason.
+`embed status` shows how similar the memories are to one another and which
+share of the pairs passes `MEMSTATE_SEMANTIC_THRESHOLD`. For a new model,
+raise the threshold until few pairs pass but most nearest neighbors still
+do.
 
-A request with `rerank: false` skips the reranker. The recall hook
-sends it, because a rerank is too slow for each prompt. A request with
-`rerank: true` on a daemon with no reranker is not an error: the
-response holds the fused order, and `rerank_degraded` says that no
-reranker is configured. The `fts` and `semantic` modes are not
-reranked.
+A store holds one vector size per model name. When a server returns
+another size for the name, the daemon refuses the vector and names the
+repair: `memstated embed rebuild --model NAME`.
 
-The rerank server is the embedding server unless `MEMSTATE_RERANK_URL`
-names another. The URL must end in `/v1`: the request is
-`POST {url}/rerank` with `query` and `documents`, as the llama.cpp
-server and vLLM serve it. Ollama has no rerank API.
+### Reranker (optional)
 
-Cost, measured on an Apple M4 Max with the llama.cpp server, for the 10
-hits of one search (2026-11-19, 8 questions on one project):
+A reranker is a second model that reads the query and one memory together
+and gives a score. It finds the memory that answers the query among
+memories that only share words with it. Without one, a search costs
+nothing more and `memstated config` shows the reranker as off.
+
+Serve it from a server that answers `POST /v1/rerank`: the llama.cpp
+server or vLLM. Ollama has no rerank API. `bge-reranker-v2-m3` (a 440 MB
+file) is a good first choice and works with each embedding model:
+
+```bash
+llama-server -m bge-reranker-v2-m3-Q4_K_M.gguf --reranking \
+  --alias bge-reranker-v2-m3 --host 127.0.0.1 --port 8082 -ngl 99 -c 8192
+
+memstated config set MEMSTATE_RERANK_MODEL bge-reranker-v2-m3
+memstated config set MEMSTATE_RERANK_URL http://127.0.0.1:8082/v1   # not needed when the embedding server is the same
+memstated restart
+memstate search --json "words of a question" | grep reranker        # must name the model
+```
+
+A hybrid search then sends its first 10 hits to the server, with at most
+1200 bytes of each, and orders them by `rerank_score`. When the server
+fails or is too slow, the search keeps the fused order and
+`rerank_degraded` gives the reason. `rerank=false` skips the reranker for
+one search, and the recall hook always skips it. Use the order of the
+hits, not the score: its scale comes from the model.
+
+Measured on 2026-11-19 on an Apple M4 Max with the llama.cpp server and
+`qwen3-embedding-4b` as the embedder, for 8 questions on one project:
 
 | Reranker | Time for 10 hits |
 |---|---|
 | `bge-reranker-v2-m3` (Q4_K_M, 0.6 B) | 0.3 to 0.5 seconds |
 | Qwen3-Reranker-4B (Q4_K_M) | 2.6 to 3.9 seconds |
 
-The two models put the same memory first for 7 of the 8 questions. For
-one question the fused order had the wrong memory first, and each model
-put the right one first. With Qwen3-Reranker-4B, 20 hits took 9
-seconds. That is why the bound is 10 hits.
+The two put the same memory first for 7 of the 8 questions.
 
-The scale of `rerank_score` comes from the model. Qwen3-Reranker gives
-a value from 0 to 1. `bge-reranker-v2-m3` on the llama.cpp server gives
-a value that can be below 0. Use the order of the hits, not the value.
-
-### Embedder and reranker pairs
-
-A reranker reads text, not vectors. It does not need the vector space of
-the embedder, so each pair works in principle. These conditions decide
-if a pair works in practice:
-
-- The server has `/v1/rerank`, and it can serve the two models at one
-  time.
-- The reranker file is made for the server. For llama.cpp, a
-  Qwen3-Reranker GGUF must come from `convert_hf_to_gguf.py` of
-  llama.cpp. That converter writes the rerank prompt and the `cls.output`
-  tensor. A GGUF from another tool gives scores without meaning.
-- The context of the reranker holds the query and 1200 bytes of a memory.
-
-| Embedder | Reranker | Server | Status |
-|---|---|---|---|
-| `qwen3-embedding` (0.6b, 4b, 8b) | `qwen3-reranker` of the same size | llama.cpp | 4b pair measured on 2026-11-19: embedding parity 1.0, a relevant document scored 0.9996 and unrelated documents below 0.02 |
-| each embedder | `bge-reranker-v2-m3` | llama.cpp | The small choice. Measured on 2026-11-19 with `qwen3-embedding-4b` as the embedder: 0.3 to 0.5 seconds for 10 hits, and the same first hit as Qwen3-Reranker-4B for 7 of 8 questions. |
-| `bge-m3` | `bge-reranker-v2-m3` | llama.cpp | The same model family. The reranker was measured (row above); this embedder was not. |
-| `nomic-embed-text` | `bge-reranker-v2-m3` | Ollama for the embedder, a `/v1` server for the reranker | Needs `MEMSTATE_RERANK_URL`. The reranker was measured (row above); this embedder was not. |
-
-Start with `bge-reranker-v2-m3`. Use a larger reranker only when a test
-on your own memories shows a better order. `memstated config` prints
-the commands when no reranker is set.
-
-To serve the two models from one llama.cpp server, start `llama-server`
-with no `-m` and a preset file (router mode). Each section is one model,
-and the server sends a request to the section that its `model` field
-names:
-
-```ini
-; llama-server --models-preset models.ini --models-max 2 --port 8081
-version = 1
-
-[qwen3-embedding-4b]
-model = /models/Qwen3-Embedding-4B-Q4_K_M.gguf
-embedding = true
-pooling = last
-
-[qwen3-reranker-4b]
-model = /models/Qwen3-Reranker-4B-Q4_K_M.gguf
-reranking = true
-```
-
-The section names must be equal to `MEMSTATE_EMBED_MODEL` and
-`MEMSTATE_RERANK_MODEL`. Do not use a colon in a section name: the
-server writes the text after the colon in upper case, and a request for
-`qwen3-embedding:4b` then gets "model not found".
-
-### `memstate_search`: semantic mode
-
-In `mode="semantic"`, the daemon embeds the query with the embedding
-server (Ollama by default). It
-ranks results by cosine similarity against the embedding of the
-**current content** at each keypath. One embedding row exists per
-unique `(project, keypath, model)`, and the daemon recomputes it when
-the content changes. The daemon drops results below `threshold`
-(default 0.5). Set the threshold in the request or with
-`MEMSTATE_SEMANTIC_THRESHOLD`. Each result pairs the keypath with the
-current non-tombstoned memory and the similarity score. With
-nomic-embed models, the daemon adds the `search_query:` and
-`search_document:` task prefixes automatically. With Qwen3-Embedding
-models, the daemon adds the retrieval instruction line to the query and
-sends documents as raw text. Other models get raw text on both sides.
-
-### Embedding models
-
-The daemon keys vectors by model name, so a model switch does not
-destroy the old set. The daemon reports its model in `/health` as `embed_model`, and
-the proxy warns when its own `MEMSTATE_EMBED_MODEL` differs from that of
-a daemon it attached to. After a switch, the daemon fills in the new
-model's vectors on its next start. Use the `embed` subcommand to inspect
-or rewrite the sets directly:
-
-```bash
-memstated embed status [--watch] [--probe]      # dashboard: coverage bars, sizes, threshold fit
-memstated embed rebuild --model qwen3-embedding:4b   # drop and recompute one model's vectors
-memstated embed prune --keep qwen3-embedding:4b      # delete every other model's vectors
-```
-
-`embed status` shows, per model, a coverage bar of current keypaths
-with a vector, the vector dimension, storage size, and row count. It
-also shows how many keypaths exceed the embed cap. The daemon embeds
-only the head of such a keypath. For the configured model, it shows a
-histogram of pairwise cosine scores, the nearest-neighbor percentiles,
-and the share of pairs that pass the current threshold. Use the last
-two to set `MEMSTATE_SEMANTIC_THRESHOLD` for a new model. Raise it
-until few pairs pass but most nearest neighbors still do. `--watch` redraws every two
-seconds while a backfill runs. `--probe` times one live Ollama call.
-
-`rebuild` is the tool for a change in embedding structure under the same
-model name: a new prompt format, a new Ollama build with different
-output, or a corrupted set. It runs one Ollama call at a time and prints
-progress per keypath.
-
-The store holds one vector size per model name. When the server returns
-a vector of another size for the name (another model, or another output
-size), the daemon does not store it. A hybrid search then answers with
-the FTS hits and `degraded` names the two sizes. A `semantic` search
-answers HTTP 409. `embed status` marks a model that holds more than one
-size. `memstated embed rebuild --model NAME` is the repair. The daemon
-also refuses a vector of zeros and a vector with a value that is not
-finite, which a model server returns when its computation failed.
+For llama.cpp, a Qwen3-Reranker GGUF must come from
+`convert_hf_to_gguf.py` of llama.cpp. A file from another tool gives
+scores without meaning. One llama.cpp server can serve the two models in
+router mode (`--models-preset`). The section names must then equal
+`MEMSTATE_EMBED_MODEL` and `MEMSTATE_RERANK_MODEL`, with no colon in them.
 
 ## How storage works
 
-Data is a versioned keypath tree, one tree per project:
+Data is a versioned tree of keypaths, one tree per project:
 
 ```
 project_id = "my_app"
-├── auth.provider        v1: "JWT"              v2: "SuperTokens"   v3: tombstone
-├── db.engine            v1: "Postgres 16"
+├── auth.provider            v1: "JWT"   v2: "SuperTokens"   v3: tombstone
+├── db.engine                v1: "Postgres 16"
 └── task.summary.2026_04_21  v1: "## Refactor auth middleware …"
 ```
 
-Each write appends a new version. If a prior version existed, the
-response carries `prior`, its 40-word preview. The agent sees the conflict, and
-no data is overwritten silently. `memstate_history` returns the full
-chain. `memstate_delete` appends a tombstone row. The data stays in
-history but no longer appears in reads or search.
-
-There are two search paths: SQLite FTS5 (fast, lexical, works offline)
-and semantic search through Ollama embeddings. Embeddings are
-asynchronous on write. The HTTP write returns immediately, and a
-goroutine embeds the new content in the background. If Ollama is not
-reachable, the daemon logs once per hour and continues. FTS search is
-not affected. The daemon heals the missing vector the next time the
-same content is written.
-
-On each startup, the daemon backfills missing vectors in the
-background, one Ollama call at a time. An embedding-model switch or a
-period of Ollama downtime heals itself on the next start.
-
-A soft-deleted project blocks reads. A write to the project revives
-it. Through MCP, that write also needs `new_project=true`. A deleted keypath loses its embedding row and no longer appears in
-search, but its full version history stays readable.
+Each write appends a version, and `memstate_history` returns all of them.
+A delete appends a tombstone: the memory leaves reads and search, and its
+history stays. A deleted project comes back with the next write to it.
+Only a purge in `memstate ui` erases content.
 
 ## Configuration
 
@@ -609,10 +424,9 @@ MEMSTATE_SEMANTIC_THRESHOLD=0.6
 ```
 
 The daemon, the MCP proxy, the `memstate` CLI and the recall hook all
-read the file at startup, so there is one place to
-edit and nothing to pass on the command line. `memstated config` shows
-each setting, its value, where it came from, and whether the running
-daemon matches:
+read the file at startup, so there is one place to edit. `memstated config`
+shows each setting, its value, where it came from, and whether the
+running daemon matches:
 
 ```
 config file   /home/me/.memstate/config.env   (3 settings)
@@ -649,7 +463,7 @@ setting that changed. `MEMSTATE_CONFIG` names another file, and
 | Embed model | `nomic-embed-text` (override with `MEMSTATE_EMBED_MODEL` or `--embed-model`) |
 | Embed timeout | `60s` per embedding call (override with `MEMSTATE_EMBED_TIMEOUT` or `--embed-timeout`). Must cover a cold model load: a 4B model needs about 20s on first use. |
 | Semantic threshold | `0.5` (override with `MEMSTATE_SEMANTIC_THRESHOLD` or per request) |
-| Rerank model | none (set `MEMSTATE_RERANK_MODEL` or `--rerank-model`); see [reranker](#memstate_search-reranker-optional) |
+| Rerank model | none (set `MEMSTATE_RERANK_MODEL` or `--rerank-model`); see [reranker](#reranker-optional) |
 | Rerank URL | the embedding URL (override with `MEMSTATE_RERANK_URL` or `--rerank-url`). It must end in `/v1`. |
 | Rerank timeout | `15s` per rerank call (override with `MEMSTATE_RERANK_TIMEOUT` or `--rerank-timeout`) |
 | Network | The daemon binds `127.0.0.1` unless `--addr` or `MEMSTATE_ADDR` names another address; see [Who can reach the daemon](#who-can-reach-the-daemon). Embedding calls, when enabled, go to the configured embedding URL, which is usually also loopback. |
@@ -666,97 +480,47 @@ For a per-project database, set `MEMSTATE_DB` in the MCP config's
 }
 ```
 
-The proxy still accepts `--embed-model`, `--embedding-url` and
-`--embed-timeout` as its own arguments and hands them to every daemon it
-starts, but the settings file is the place for them: an agent config
-entry gets rewritten by `memstate-mcp setup` and the installers, the
-file does not.
-
 ## One daemon for all agents
 
-The default is one shared daemon per database. The first MCP proxy
-starts it detached on `127.0.0.1:8765`, and the daemon writes its
-address to `~/.memstate/daemon.addr`. Every later proxy, the recall
-hook and the `memstate` CLI find it through that file. The daemon outlives the clients. With `MEMSTATE_IDLE_TIMEOUT`, it
-exits when nothing has used it for the timeout period:
+The first proxy starts one shared daemon on `127.0.0.1:8765`, and the
+daemon writes its address to `~/.memstate/daemon.addr`. Each later proxy,
+the hooks and the `memstate` command find it through that file. It
+outlives the clients. With `MEMSTATE_IDLE_TIMEOUT=30m` it exits when
+nothing has used it for that time, and the next tool call starts it again.
+
+- `MEMSTATE_ADDR=HOST:PORT` names the daemon to use, on another port or
+  another machine. The proxy starts one there when nothing answers and the
+  address is on this machine.
+- `MEMSTATE_CHILD=1` gives the proxy a private daemon that ends with it. A
+  custom `MEMSTATE_DB` with no daemon gets one too, and so does a machine
+  where another program holds port 8765.
 
 ```bash
-export MEMSTATE_IDLE_TIMEOUT=30m    # optional
+memstated --addr 127.0.0.1:8765 --idle-timeout 30m   # run in the foreground
+memstated status                                     # version, settings, pid
+memstated restart                                    # stop, then start detached
+memstated stop
 ```
 
-A proxy that is open when the daemon stops is not left without one. When
-a tool call cannot connect, the proxy finds or starts the daemon again
-with the same rule as at startup, and sends the call one more time. The
-compact hook starts the daemon too. The recall hook does not.
-
-Two variables change the default:
-
-- `MEMSTATE_ADDR=HOST:PORT` names the daemon to use. The proxy attaches
-  to it, or starts one there when nothing answers. Use it for a daemon
-  on another port or another machine.
-- `MEMSTATE_CHILD=1` gives the proxy a private daemon on a random port
-  that lives and dies with it. The test suite uses this. A custom
-  `MEMSTATE_DB` with no daemon of its own gets a private daemon too.
-
-If port `8765` is held by another program, the proxy warns and starts a
-private daemon.
-
-Start, stop, or inspect the daemon manually:
-
-```bash
-memstated --addr 127.0.0.1:8765 --idle-timeout 30m   # foreground
-memstated stop   --addr 127.0.0.1:8765               # POST /admin/shutdown
-memstated status --addr 127.0.0.1:8765               # GET /health
-memstated restart --addr 127.0.0.1:8765              # stop + start detached with the same config
-```
-
-`memstated restart` and `memstated upgrade` stop a daemon only when it
-runs on this machine. If `MEMSTATE_ADDR` names the daemon of another
-machine, `restart` stops with a message and `upgrade` replaces only the
-binary. This machine cannot start that daemon again, so it does not
-stop it. Run the command on the machine that runs the daemon.
-
-Concurrent writers to the same database file are safe. The daemon uses
-SQLite in WAL mode with a small connection pool. Each write takes the
-write lock when its transaction starts, so other writers wait in a
-queue and do not fail. Reads run on the other connections during a
-write.
+`restart` and `upgrade` stop a daemon only when it runs on this machine.
 
 ## Who can reach the daemon
 
 The daemon has no login. Every program that can connect to its address
-can read, write and stop it. On the default address, `127.0.0.1`, that
-is every program on the machine. If you start it on a network address
-with `--addr`, that is every machine that can reach the address, so use
-only an address on a private network such as a VPN.
+can read, write and stop it. On the default address that is every program
+on the machine. If you start it on a network address with `--addr`, that
+is every machine that can reach the address, so use only an address on a
+private network such as a VPN.
 
-A web browser on the same machine can also connect, and a web page can
-make the browser send requests. The daemon refuses the requests that
-only a browser sends:
-
-- A request with an `Origin` header, or with a `Sec-Fetch-Site` header
-  other than `none`, gets `403`. The clients of the daemon do not send
-  these headers.
-- A request whose `Host` header is a DNS name with a dot gets `403`,
-  unless the name is the one in `--addr`. An IP address, `localhost` and
-  a name without a dot are accepted. This stops a page that points its
-  own DNS name at the daemon (DNS rebinding).
-- A request with a body must have `Content-Type: application/json`, or
-  it gets `415`. A page cannot send that type to another site without a
-  permission request, which the daemon does not answer.
-
-Two limits apply to every client:
-
-- A request body larger than 4 MiB gets `413`.
-- A write gets `400` when a name is not safe to print later. A project
-  id, each segment of a keypath, a category and a topic contain only
-  letters, digits, `_` and `-`. A source is one line of text.
-  `memstate rm` and `memstate_delete` still remove a keypath that an
-  older daemon accepted.
+A web page can make a browser on the same machine send requests. The
+daemon refuses what only a browser sends: a request with an `Origin`
+header or a cross-site `Sec-Fetch-Site` header, a `Host` that is a DNS
+name with a dot (unless `--addr` names it), and a body that is not
+`application/json`. It also refuses a body larger than 4 MiB, and a name
+with characters other than letters, digits, `_` and `-`.
 
 The recall hook prints stored text into the session. It writes `<` as
-`&lt;` there, so a note cannot end the block that holds it. Read the
-exact text with `memstate_get`.
+`&lt;` there, so a note cannot end the block that holds it.
 
 ## Browse and edit from the shell (`memstate`)
 
@@ -786,41 +550,20 @@ memstate ui                            # terminal browser, see below
 shared daemon, reads still work and `search` falls back to FTS. `set`,
 `edit` and `rm` need the daemon and tell you how to start one.
 
-`memstate join SRC DST` moves the memories of project SRC into project DST,
-then deletes each keypath of SRC and SRC itself, so one project remains.
-After that, SRC is a second name for DST on this machine: a session in a
-directory with the name of SRC, the hooks and the read verbs
-of the CLI read and write DST, and `memstate_get(list_projects=true)`
-shows SRC with `joined_into`. This is the case of one project that got
-several names from directories that were renamed or copied. A delete of
-the project SRC does not delete DST. Both projects must exist. A keypath that only SRC
-holds moves with its full history. For a keypath that both hold in
-different states, also a deletion against a live fact, the verb shows the
-two versions and asks: keep the version of DST, take the version of SRC,
-or edit the two texts between git conflict markers (an empty file deletes
-the keypath). `--newest` takes the newer version with no question. A
-keypath that SRC deleted and DST does not hold stays in the history of
-SRC. The verb shows the plan and asks y/N (`--yes` skips it); the writes
-and the delete of SRC are one transaction. It works on the SQLite file
-like export and import, so it needs no daemon. Take a backup with
-`memstated export --all` first: there is no undo. An import that brings
-memories of SRC back makes SRC a live project again, and it is no longer
-a name for DST; join it again to move those memories.
+`memstate join SRC DST` is for one project that got two names, for example
+from a directory that was renamed. It moves the memories of SRC into DST
+and deletes SRC. When both hold a keypath in different states, it shows
+the two and asks, or `--newest` takes the newer one. It shows the plan and
+asks before it writes, and all writes are one transaction. After that, SRC
+is a second name for DST on this machine, so a session in the old
+directory reaches DST. There is no undo: run `memstated export --all`
+first. An import that brings memories of SRC back makes SRC a project of
+its own again.
 
 ### Terminal browser (`memstate ui`)
 
-`memstate ui` opens the store in a full-screen browser. It starts on the
-project of the repository you are in and shows every live project.
-
-- **Screen 1, browser:** the projects, the keypath tree of the selected
-  project, and the content of the selected keypath. `v` shows the version
-  history of a keypath, with its tombstones. `/` filters the projects or the
-  keypaths.
-- **Screen 2, raw tables:** the six SQLite tables (`projects`, `memories`,
-  `memories_fts`, `keypath_embeddings`, `meta`, `purged`) as rows, 100 on a page.
-  `memories` shows each version and each tombstone. `enter` opens one row
-  with each column in full. This screen only reads, with one exception:
-  `X` on a row of `memories` purges the keypath of that row.
+Screen 1 shows the projects, the keypath tree and the content. Screen 2
+shows the raw SQLite tables, with each version and each tombstone.
 
 | Key | Action |
 |---|---|
@@ -841,33 +584,16 @@ project of the repository you are in and shows every live project.
 | `r` | read the store again |
 | `?` `q` | keys, quit |
 
-The writes follow the same rules as `set`, `edit` and `rm`: each one is a
-new version or a tombstone, and each one goes through the shared daemon.
-Without a daemon the browser is read-only and says so. With `--db PATH` it
-is read-only too, unless `--addr` names the daemon that serves that file.
-The browser shows control characters in stored text as symbols, so a note
-cannot send an escape sequence to your terminal.
+Writes go through the shared daemon, as with `set`, `edit` and `rm`.
+Without a daemon, or with `--db PATH` and no `--addr`, the browser is
+read-only.
 
-In the shared scope (`_shared`) the tree shows `host` for this machine only,
-as `memstate tree --shared` does. `d` and `X` on the `host` branch act on the
-facts of this machine only. The facts of another machine are in the raw
-`memories` table.
-
-The search (`s`, `S`) is the hybrid search of the daemon. Without a daemon
-it is a word search on the store file, and the status line says so.
-
-**Purge (`X`)** is for a note that must not be in the collection at all. A
-delete (`d`) keeps the content in the history; a purge erases the content,
-each version, the search row and the vectors. It has no undo. It works on
-the store file, so it needs no daemon. To purge a keypath that is deleted
-already, use `X` on one of its rows in the raw `memories` table.
-
-A purge is local. The store keeps a record of it (table `purged`), and
-`memstated import` does not restore the purged versions from the file of
-another machine, also with `--force`; it prints each keypath that it did
-not restore. The other machine keeps its copy until you purge there too.
-A note that someone writes at the same keypath after the purge is imported
-as normal.
+**Purge (`X`)** is for a note that must not be in the store at all. It
+erases the content, each version, the search row and the vectors, and it
+has no undo. For a keypath that is deleted already, use `X` on one of its
+rows in the raw `memories` table. A purge is local: an import does not
+bring the purged versions back, but another machine keeps its copy until
+you purge there too.
 
 Tab completion for zsh completes verbs, flags, project ids, config keys and
 keypaths (one dotted segment at a time, in the project that `--project` or
@@ -878,6 +604,41 @@ new shell:
 memstate completions zsh > "${fpath[1]}/_memstate"
 ```
 
+## Memories in git: a snapshot
+
+```bash
+memstate-mcp snapshot                        # MEMSTATE.md at the top of the repository
+memstate-mcp snapshot notes.md --project ID  # another file, another project
+```
+
+The command writes the current memories of a project to one Markdown file,
+sorted by keypath, so that git can show and diff them. It is one way:
+nothing reads the file back. An unchanged store gives the same bytes. The
+command does not stage or commit.
+
+**The file is plain text. Everyone who can read the repository can read
+it.** The command refuses a memory with the shape of a credential, but it
+cannot find every secret. It does not take the shared scope, and it does
+not replace a file that is not a snapshot.
+
+## Several machines
+
+Use one daemon for all of them (`MEMSTATE_ADDR`, on a private network), or
+copy the memories by hand:
+
+```bash
+memstated export --all            # full history, to ~/.memstate/exports/
+memstated import FILE             # on the other machine
+```
+
+An import merges by time. A keypath that the store does not hold arrives
+with its history. For a keypath that both hold, the newer version wins.
+`--force` takes the version of the file.
+
+Releases v0.13 to v0.15 could also sync through git, in a directory
+`.memstate/`. That is removed. A clone that still has its git hooks prints
+the commands that remove them, and its commits continue to work.
+
 ## How the pieces fit
 
 ```
@@ -885,33 +646,9 @@ Claude Code ──stdio──> client/dist/index.js ──HTTP loopback──> s
                (MCP)        (thin TS proxy)                       (Go daemon)
 ```
 
-The TypeScript proxy exists only to speak MCP. Each tool call becomes
-one HTTP POST. All logic (keypath versioning, FTS, conflict detection,
-tombstones, embeddings) lives in the Go daemon.
-
-Who starts what: the agent (Claude Code) starts the proxy, `node
-client/dist/index.js`, from its MCP config. The proxy starts `memstated`
-when no daemon is running, and otherwise attaches to the one that is.
-Both read `~/.memstate/config.env` first, so a daemon the proxy starts
-and one you start by hand (`memstated --addr 127.0.0.1:8765`, or
-`memstated restart`) run with the same settings. `memstated config`
-shows which process is serving, its pid, and the flags it was started
-with.
-
-The proxy selects one of three modes at startup:
-
-- **Shared** (the default): the proxy reads `daemon.addr` next to the DB and attaches when `/health` answers there. For the default DB, it then tries `127.0.0.1:8765`. When nothing answers, it starts a detached daemon there.
-- **Attach** (`MEMSTATE_ADDR` set): the proxy attaches to that address, or starts a detached daemon there. It stops with an error when a program that is not memstate holds the port.
-- **Child** (`MEMSTATE_CHILD=1`, a custom `MEMSTATE_DB` with no daemon, or a foreign program on port 8765): the proxy starts a private daemon on `127.0.0.1:0` (an OS-picked port) and passes its own PID with `--owner-pid`. The daemon prints `MEMSTATE_READY addr=127.0.0.1:<port>` on stderr, and the proxy reads it.
-
-In child mode, the proxy sends SIGTERM to the daemon on a clean exit.
-After a SIGKILL, the daemon's `kill(owner_pid, 0)` poll notices within
-about 2 seconds, and the daemon exits on its own.
-
-## Not done yet
-
-- LLM fallback for keypath extraction when headings are absent. Such content now lands under `<root>.preamble`.
-- Time-travel reads. The server now rejects an `at_revision` request field instead of ignoring it.
+The agent starts the proxy from its MCP config, and the proxy attaches to
+the daemon or starts it. The storage logic is in the daemon. `CLAUDE.md`
+holds the rules for a change to the code.
 
 ## License
 
