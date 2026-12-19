@@ -132,7 +132,6 @@ func printCLIUsage(w io.Writer) {
 
 Browse and edit the memstate store. Reads open the SQLite file directly;
 writes go through the shared daemon (MEMSTATE_ADDR, else daemon.addr).
-init, save and load open the SQLite file directly and need no daemon.
 
   memstate tree     [KEYPATH]              keypath tree with metadata, plus the
                                            shared scope for this host
@@ -151,42 +150,6 @@ init, save and load open the SQLite file directly and need no daemon.
   memstate ui                              terminal browser: projects, keypath tree,
                                            content and history, the raw SQLite tables;
                                            edits and deletes go through the daemon
-  memstate init     [--hooks]              make the memory directory .memstate/ of
-                                           this repository: one text file for each
-                                           memory, for git to carry between machines;
-                                           then load. Each machine writes below a
-                                           directory with its host name. Converts a
-                                           directory of format 1.
-                                           --hooks: git saves before a commit and loads
-                                           after a merge, a checkout and a rebase (local
-                                           git config of this clone, no hook file).
-                                           init, save, load, merge and repo-key run
-                                           only with MEMSTATE_MEMDIR=on (memstated
-                                           config set MEMSTATE_MEMDIR on)
-  memstate save                            write the changes of the store to the files
-                                           of this machine in .memstate/
-  memstate load                            save, then bring the changes of the other
-                                           machines into the store; two changes that
-                                           did not see each other are a conflict, and
-                                           the store keeps its version; this machine
-                                           makes its own vectors
-  memstate merge    [--ours|--theirs|--newest|--json|--answers FILE]
-                                           resolve each conflict of .memstate/: a
-                                           memory that two machines changed and neither
-                                           saw the change of the other. Asks for each
-                                           in a terminal. --theirs needs one other
-                                           version. --json lists the conflicts for a
-                                           skill; --answers applies its answers
-  memstate repo-key [--new [--hooks]|--set|--get|--forget]
-                                           the key of an encrypted .memstate/: --new
-                                           makes a key and an encrypted directory, then
-                                           init; --set reads the key from stdin; --get
-                                           prints it, only to a terminal. The key stays
-                                           in ~/.memstate/keys/, never in the repository
-  memstate gitignore [--ask]               add .memstate/ to the global ignore file of
-                                           git: each repository then keeps its memories
-                                           on this machine until its .gitignore has the
-                                           line !.memstate/ (--ask: ask first)
   memstate join     SRC DST [--newest] [--yes]
                                            move the memories of project SRC into
                                            project DST, then delete SRC and each of its
@@ -221,12 +184,6 @@ func cmdCLI(args []string) int {
 	}
 	verb, rest := args[0], args[1:]
 	switch verb {
-	case "init", "save", "load", "merge", "repo-key":
-		if code, stop := memDirGate(verb, rest); stop {
-			return code
-		}
-	}
-	switch verb {
 	case "tree":
 		return cliTree(rest)
 	case "get", "show", "cat":
@@ -243,18 +200,8 @@ func cmdCLI(args []string) int {
 		return cliRm(rest)
 	case "ui", "tui":
 		return cliUI(rest)
-	case "init":
-		return cliInit(rest)
-	case "save":
-		return cliSave(rest)
-	case "load":
-		return cliLoad(rest)
-	case "gitignore":
-		return cliGitignore(rest)
-	case "merge":
-		return cliMerge(rest)
-	case "repo-key":
-		return cliRepoKey(rest)
+	case "save", "load":
+		return retiredVerb(verb, rest)
 	case "join":
 		return cliJoin(rest)
 	case "projects":
@@ -274,6 +221,26 @@ func cmdCLI(args []string) int {
 	fmt.Fprintf(cliErr, "memstate: unknown verb %q\n\n", verb)
 	printCLIUsage(cliErr)
 	return 2
+}
+
+// retiredVerb answers save and load. In v0.13 to v0.15 they kept a memory
+// directory (.memstate/) in a git repository, and "memstate init --hooks"
+// put them into the git config of a clone as hooks. Git refuses a commit
+// when its pre-commit hook fails, so a hook of such a clone must still end
+// with exit 0. Git appends the arguments of the event, so only --git-hook
+// counts here.
+func retiredVerb(verb string, args []string) int {
+	if !slices.Contains(args, "--git-hook") {
+		return cliFail("%s is gone: memstate no longer keeps a memory directory (.memstate/). "+
+			"To move memories to another machine: memstated export, then memstated import", verb)
+	}
+	fmt.Fprint(cliErr, `memstate: this git hook does nothing, because memstate no longer keeps a memory directory (.memstate/).
+To remove the hooks of this clone:
+  git config --local --remove-section hook.memstate-save
+  git config --local --remove-section hook.memstate-load
+  git config --local --remove-section hook.memstate-index
+`)
+	return 0
 }
 
 // ---------- store access ----------

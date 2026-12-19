@@ -124,10 +124,11 @@ jobs:
           export HOME="$RUNNER_TEMP/home"
           mkdir -p "$HOME/.claude"
           unset XDG_DATA_HOME XDG_CONFIG_HOME MEMSTATE_ADDR
-          export MEMSTATE_DOWNLOAD_URL=http://127.0.0.1:8000 MEMSTATE_SETUP=0 MEMSTATE_INSTALL_SKILL=1 MEMSTATE_GIT_IGNORE=1 MEMSTATE_MEMDIR=on
+          export MEMSTATE_DOWNLOAD_URL=http://127.0.0.1:8000 MEMSTATE_SETUP=0 MEMSTATE_INSTALL_SKILL=1
+          # A skill of an older release, which the install must remove.
+          mkdir -p "$HOME/.claude/skills/memstate-merge"
           cat install.sh | bash
           cat install.sh | bash
-          grep -qx 'MEMSTATE_MEMDIR=on' "$HOME/.memstate/config.env"
           # A config.env that names the daemon of an old release. The check
           # of the install must start the new daemon, not attach to that one.
           python3 -I scripts/old-daemon.py 8001 &
@@ -140,18 +141,13 @@ jobs:
           rm "$HOME/.memstate/config.env"
           version="$(sed -n 's/.*healthVersion *= *"\(.*\)"/\1/p' server/main.go)"
           grep -q "check passed: memstate-mcp started memstated v$version\$" "$RUNNER_TEMP/old-daemon.log"
-          # The git ignore step ran on each install and left one rule.
-          git init -q "$RUNNER_TEMP/ignore-check"
-          mkdir "$RUNNER_TEMP/ignore-check/.memstate"
-          git -C "$RUNNER_TEMP/ignore-check" check-ignore -q .memstate
-          test "$(grep -cx '.memstate/' "$HOME/.config/git/ignore")" = 1
           export PATH="$HOME/.local/bin:$PATH"
           memstated --help >/dev/null 2>&1
           memstate --help >/dev/null 2>&1
           MEMSTATE_DB="$RUNNER_TEMP/smoke/memstate.db" MEMSTATE_NO_UPDATE_CHECK=1 memstate-mcp --test
           test -f "$HOME/.claude/skills/memstate/SKILL.md"
           test -f "$HOME/.claude/skills/memstate-rectify/SKILL.md"
-          test -f "$HOME/.claude/skills/memstate-merge/SKILL.md"
+          test ! -e "$HOME/.claude/skills/memstate-merge"
           python3 - bash <<'EOF'
           import json, os, subprocess, sys
           settings = json.load(open(os.path.join(os.path.expanduser("~"), ".claude", "settings.json")))
@@ -167,23 +163,6 @@ jobs:
               subprocess.run([sys.argv[1], "-c", command], input=b"{}", check=True)
           print("hooks ok:", commands)
           EOF
-          # No MEMSTATE_MEMDIR and no terminal: memory directories are off.
-          # The install has no merge skill and no ignore rule, config.env
-          # has no value, and memstate init refuses and names the setting.
-          export HOME="$RUNNER_TEMP/home-off"
-          mkdir -p "$HOME/.claude"
-          unset MEMSTATE_MEMDIR
-          cat install.sh | bash
-          test -f "$HOME/.claude/skills/memstate/SKILL.md"
-          test ! -e "$HOME/.claude/skills/memstate-merge"
-          if grep -qsx '.memstate/' "$HOME/.config/git/ignore"; then echo "the ignore rule is there" >&2; exit 1; fi
-          if grep -qs MEMSTATE_MEMDIR "$HOME/.memstate/config.env"; then echo "config.env has MEMSTATE_MEMDIR" >&2; exit 1; fi
-          git init -q "$RUNNER_TEMP/off-repo"
-          if (cd "$RUNNER_TEMP/off-repo" && "$HOME/.local/bin/memstate" init) 2>"$RUNNER_TEMP/off.err"; then echo "memstate init ran" >&2; exit 1; fi
-          grep -q 'memstated config set MEMSTATE_MEMDIR on' "$RUNNER_TEMP/off.err"
-          # An explicit off goes into config.env.
-          MEMSTATE_MEMDIR=off bash install.sh
-          grep -qx 'MEMSTATE_MEMDIR=off' "$HOME/.memstate/config.env"
 
       # Windows PowerShell 5.1 is the shell that `irm | iex` usually runs in.
       - name: install.ps1
@@ -203,11 +182,10 @@ jobs:
             $env:MEMSTATE_DOWNLOAD_URL = 'http://127.0.0.1:8000'
             $env:MEMSTATE_SETUP = '0'
             $env:MEMSTATE_INSTALL_SKILL = '1'
-            $env:MEMSTATE_GIT_IGNORE = '1'
-            $env:MEMSTATE_MEMDIR = 'on'
+            # A skill of an older release, which the install must remove.
+            New-Item -ItemType Directory -Force (Join-Path $env:USERPROFILE '.claude\skills\memstate-merge') | Out-Null
             Get-Content -Raw install.ps1 | Invoke-Expression
             Get-Content -Raw install.ps1 | Invoke-Expression
-            if (-not (Select-String -Quiet -Path (Join-Path $env:USERPROFILE '.memstate\config.env') -Pattern '^MEMSTATE_MEMDIR=on$')) { throw 'config.env does not have MEMSTATE_MEMDIR=on' }
             # A config.env that names the daemon of an old release. The check
             # of the install must start the new daemon, not attach to that one.
             $old = Start-Process python -ArgumentList '-I', 'scripts\old-daemon.py', '8001' -NoNewWindow -PassThru
@@ -223,31 +201,6 @@ jobs:
             Remove-Item $config
             $version = (Select-String -Path server\main.go -Pattern 'healthVersion\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
             if ($log -notmatch [regex]::Escape("check passed: memstate-mcp started memstated v$version")) { throw "the check of install.ps1 did not report v$version" }
-            # No MEMSTATE_MEMDIR and no interactive session: memory
-            # directories are off. The install has no merge skill and no
-            # ignore rule, config.env has no value, and memstate init refuses
-            # and names the setting.
-            $onProfile, $onLocal = $env:USERPROFILE, $env:LOCALAPPDATA
-            $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'home-off'
-            $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'localappdata-off'
-            New-Item -ItemType Directory -Force (Join-Path $env:USERPROFILE '.claude'), $env:LOCALAPPDATA | Out-Null
-            Remove-Item Env:MEMSTATE_MEMDIR
-            Get-Content -Raw install.ps1 | Invoke-Expression
-            if (-not (Test-Path (Join-Path $env:USERPROFILE '.claude\skills\memstate\SKILL.md'))) { throw 'off: SKILL.md is missing' }
-            if (Test-Path (Join-Path $env:USERPROFILE '.claude\skills\memstate-merge')) { throw 'off: the merge skill is there' }
-            $offConfig = Join-Path $env:USERPROFILE '.memstate\config.env'
-            if ((Test-Path $offConfig) -and (Select-String -Quiet -Path $offConfig -Pattern 'MEMSTATE_MEMDIR')) { throw 'off: config.env has MEMSTATE_MEMDIR' }
-            $offIgnore = Join-Path $env:USERPROFILE '.config\git\ignore'
-            if ((Test-Path $offIgnore) -and (Select-String -Quiet -Path $offIgnore -Pattern '^\.memstate/$')) { throw 'off: the ignore rule is there' }
-            $offRepo = Join-Path $env:RUNNER_TEMP 'off-repo'
-            git init -q $offRepo
-            $offMemstate = Join-Path $env:LOCALAPPDATA 'Programs\memstate\server\memstate.exe'
-            $refusalFile = Join-Path $env:RUNNER_TEMP 'off-init.err'
-            $init = Start-Process -FilePath $offMemstate -ArgumentList 'init' -WorkingDirectory $offRepo -NoNewWindow -Wait -PassThru -RedirectStandardError $refusalFile -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'off-init.out')
-            $refusal = Get-Content -Raw $refusalFile
-            if ($init.ExitCode -eq 0 -or $refusal -notmatch 'memstated config set MEMSTATE_MEMDIR on') { throw "off: memstate init did not refuse: $refusal" }
-            $env:USERPROFILE, $env:LOCALAPPDATA = $onProfile, $onLocal
-            $env:MEMSTATE_MEMDIR = 'on'
           } finally {
             Stop-Process -Id $server.Id -ErrorAction SilentlyContinue
             if ($old) { Stop-Process -Id $old.Id -ErrorAction SilentlyContinue }
@@ -266,15 +219,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'memstate-mcp --test failed' }
           if (-not (Test-Path (Join-Path $env:USERPROFILE '.claude\skills\memstate\SKILL.md'))) { throw 'SKILL.md is missing' }
           if (-not (Test-Path (Join-Path $env:USERPROFILE '.claude\skills\memstate-rectify\SKILL.md'))) { throw 'the rectify SKILL.md is missing' }
-          if (-not (Test-Path (Join-Path $env:USERPROFILE '.claude\skills\memstate-merge\SKILL.md'))) { throw 'the merge SKILL.md is missing' }
-          # The git ignore step ran, and the second install found the rule.
-          $ignoreCheck = Join-Path $env:RUNNER_TEMP 'ignore-check'
-          git init -q $ignoreCheck
-          New-Item -ItemType Directory (Join-Path $ignoreCheck '.memstate') | Out-Null
-          git -C $ignoreCheck check-ignore -q .memstate
-          if ($LASTEXITCODE -ne 0) { throw 'git does not ignore .memstate/ after the install' }
-          $again = cmd /c "memstated gitignore 2>&1"
-          if (($again -join ' ') -notmatch 'already') { throw "memstated gitignore did not find the rule: $again" }
+          if (Test-Path (Join-Path $env:USERPROFILE '.claude\skills\memstate-merge')) { throw 'the merge skill of an older release is still there' }
           @'
           import json, os, subprocess, sys
           settings = json.load(open(os.path.join(os.path.expanduser("~"), ".claude", "settings.json")))
@@ -305,7 +250,7 @@ jobs:
           export HOME="$RUNNER_TEMP/home-latest"
           mkdir -p "$HOME/.claude"
           unset XDG_DATA_HOME XDG_CONFIG_HOME MEMSTATE_ADDR
-          export MEMSTATE_SETUP=0 MEMSTATE_INSTALL_SKILL=1 MEMSTATE_GIT_IGNORE=1
+          export MEMSTATE_SETUP=0 MEMSTATE_INSTALL_SKILL=1
           cat install.sh | bash
 
       - name: install.ps1, latest release
@@ -319,7 +264,6 @@ jobs:
           Remove-Item Env:MEMSTATE_ADDR -ErrorAction SilentlyContinue
           $env:MEMSTATE_SETUP = '0'
           $env:MEMSTATE_INSTALL_SKILL = '1'
-          $env:MEMSTATE_GIT_IGNORE = '1'
           Get-Content -Raw install.ps1 | Invoke-Expression
 
   # Tag pushes (vX.Y.Z) additionally publish a GitHub Release whose assets

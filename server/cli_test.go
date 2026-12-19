@@ -26,6 +26,19 @@ func runCLI(t *testing.T, args ...string) (int, string) {
 	return code, buf.String()
 }
 
+// seedMemory writes one memory to the store file at db.
+func seedMemory(t *testing.T, db, project, keypath, content string) {
+	t.Helper()
+	s, err := OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.Write(project, keypath, content, WriteMeta{}, false); err != nil {
+		t.Fatalf("seed %s: %v", keypath, err)
+	}
+}
+
 // runCLIErr is runCLI with stderr captured too.
 func runCLIErr(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
@@ -420,5 +433,68 @@ func TestMemstateArgv0(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		_ = cmd.Process.Kill()
 		t.Fatal("bare memstate did not exit; it started the daemon")
+	}
+}
+
+// In v0.13 to v0.15 "memstate init --hooks" wrote "save --git-hook" and
+// "load --git-hook" into the git config of a clone. The memory directory is
+// gone, and git refuses a commit when a pre-commit hook fails, so both
+// commands must still end with exit 0, under each name of the binary.
+func TestRetiredGitHooksDoNotStopGit(t *testing.T) {
+	bin := buildDaemon(t)
+	names := map[string]string{"memstated": bin}
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(t.TempDir(), "memstate")
+		if err := os.Symlink(bin, link); err != nil {
+			t.Fatal(err)
+		}
+		names["memstate"] = link
+	}
+	t.Setenv("MEMSTATE_CONFIG", "off")
+	t.Setenv("MEMSTATE_DB", filepath.Join(t.TempDir(), "t.db"))
+	for _, who := range []string{"AUTHOR", "COMMITTER"} {
+		t.Setenv("GIT_"+who+"_NAME", "test")
+		t.Setenv("GIT_"+who+"_EMAIL", "test@example.invalid")
+	}
+	const removal = "git config --local --remove-section hook.memstate-save"
+	for name, exe := range names {
+		t.Run(name, func(t *testing.T) {
+			// Git appends the arguments of the event (post-checkout: two
+			// commits and a flag).
+			for _, args := range [][]string{
+				{"save", "--git-hook"},
+				{"load", "--git-hook", "--project", "p", "--db", "x.db", "0000", "1111", "1"},
+			} {
+				if out, err := exec.Command(exe, args...).CombinedOutput(); err != nil || !strings.Contains(string(out), removal) {
+					t.Errorf("%v: %v\n%s", args, err, out)
+				}
+			}
+			// Without the flag a person runs the verb: an error that names
+			// the way to move memories.
+			if out, err := exec.Command(exe, "save").CombinedOutput(); err == nil || !strings.Contains(string(out), "memstated export") {
+				t.Errorf("save: %v\n%s", err, out)
+			}
+
+			repo := newGitRepo(t, "hooked")
+			git := func(args ...string) string {
+				t.Helper()
+				out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+				return string(out)
+			}
+			git("config", "--local", "hook.memstate-save.command", "'"+filepath.ToSlash(exe)+"' save --git-hook")
+			git("config", "--local", "hook.memstate-save.event", "pre-commit")
+			git("config", "--local", "hook.memstate-load.command", "'"+filepath.ToSlash(exe)+"' load --git-hook")
+			git("config", "--local", "hook.memstate-load.event", "post-checkout")
+			if out, err := exec.Command("git", "-C", repo, "hook", "list", "pre-commit").Output(); err != nil || !strings.Contains(string(out), "memstate-save") {
+				t.Skip("this git has no config hooks")
+			}
+			if out := git("commit", "--allow-empty", "-m", "first"); !strings.Contains(out, removal) {
+				t.Errorf("the commit did not run the hook:\n%s", out)
+			}
+			git("checkout", "-q", "-b", "other")
+		})
 	}
 }

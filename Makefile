@@ -98,10 +98,10 @@ SERVER_BIN  := server/memstated$(EXE)
 CLAUDE_HOME := $(HOME)/.claude
 SKILL_DIR   := $(CLAUDE_HOME)/skills/memstate
 RECTIFY_DIR := $(CLAUDE_HOME)/skills/memstate-rectify
-MERGE_SKILL_DIR := $(CLAUDE_HOME)/skills/memstate-merge
-# The pre-compact skill of releases before the compact hook. The targets
-# only remove it.
+# Skills of older releases: memstate-precompact (before the compact hook)
+# and memstate-merge (memory directories). The targets only remove them.
 PRECOMPACT_DIR := $(CLAUDE_HOME)/skills/memstate-precompact
+MERGE_SKILL_DIR := $(CLAUDE_HOME)/skills/memstate-merge
 HOOK_SCRIPT := $(CLAUDE_HOME)/hooks/memstate-persist-reminder.sh
 RECALL_HOOK_SCRIPT := $(CLAUDE_HOME)/hooks/memstate-recall.sh
 COMPACT_HOOK_SCRIPT := $(CLAUDE_HOME)/hooks/memstate-compact.sh
@@ -137,8 +137,6 @@ install: build  ## Install memstated to GOBIN and link memstate-mcp
 	@$(BLANK)
 	@$(call SAY,Or for Claude Code:)
 	@$(call SAY,  claude mcp add --scope user -- memstate memstate-mcp)
-	@$(BLANK)
-	-"$(call P,$(GOBIN)/memstated$(EXE))" gitignore --ask
 
 uninstall:  ## Remove installed binary and unlink proxy
 	-$(call RM_F,$(GOBIN)/memstated$(EXE))
@@ -153,7 +151,6 @@ install-skill:  ## Install the Claude Code skill + hooks into ~/.claude
 	$(call RM_RF,$(RECTIFY_DIR))
 	$(call CP_R,client/skill-rectify,$(RECTIFY_DIR))
 	$(call RM_RF,$(MERGE_SKILL_DIR))
-	$(call CP_R,client/skill-merge,$(MERGE_SKILL_DIR))
 	$(call RM_RF,$(PRECOMPACT_DIR))
 	$(call CP_FILE,.claude/hooks/memstate-persist-reminder.sh,$(HOOK_SCRIPT))
 	$(call CP_FILE,.claude/hooks/memstate-recall.sh,$(RECALL_HOOK_SCRIPT))
@@ -162,7 +159,6 @@ install-skill:  ## Install the Claude Code skill + hooks into ~/.claude
 	@$(BLANK)
 	@$(call SAY,Skill installed in $(call P,$(SKILL_DIR)))
 	@$(call SAY,                   $(call P,$(RECTIFY_DIR)) (/memstate-rectify brings old memories of a project into the current form))
-	@$(call SAY,                   $(call P,$(MERGE_SKILL_DIR)) (/memstate-merge resolves the conflicts of a .memstate/ directory))
 	@$(call SAY,Hooks installed in $(call P,$(HOOK_SCRIPT)))
 	@$(call SAY,                   $(call P,$(RECALL_HOOK_SCRIPT)) (finds the shared daemon through ~/.memstate/daemon.addr or MEMSTATE_ADDR))
 	@$(call SAY,                   $(call P,$(COMPACT_HOOK_SCRIPT)) (a /compact files its summary in memstate, one memory per section))
@@ -220,7 +216,6 @@ release: client/dist/index.js  ## Build memstated for linux/{amd64,arm64}, darwi
 	$(call CP_R,client/dist,$(BUNDLE_DIR)/client/dist)
 	$(call CP_R,client/skill,$(BUNDLE_DIR)/skill)
 	$(call CP_R,client/skill-rectify,$(BUNDLE_DIR)/skill-rectify)
-	$(call CP_R,client/skill-merge,$(BUNDLE_DIR)/skill-merge)
 	$(call CP_FILE,.claude/hooks/memstate-persist-reminder.sh,$(BUNDLE_DIR)/hooks/memstate-persist-reminder.sh)
 	$(call CP_FILE,.claude/hooks/memstate-recall.sh,$(BUNDLE_DIR)/hooks/memstate-recall.sh)
 	$(call CP_FILE,.claude/hooks/memstate-compact.sh,$(BUNDLE_DIR)/hooks/memstate-compact.sh)

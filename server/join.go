@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,8 +29,8 @@ import (
 //   - A keypath that SRC deleted and DST does not hold stays in the
 //     history of SRC.
 //   - SRC and DST must both exist. A reserved id ("_shared") is refused.
-//   - The writes and the delete of SRC are one transaction. There is no
-//     alias: a later write to SRC starts an empty project.
+//   - The writes and the delete of SRC are one transaction. The id of SRC
+//     then names DST (ProjectAlias).
 
 // joinPick is the record that a conflict keeps.
 type joinPick int
@@ -64,8 +65,7 @@ type joinClasses struct {
 }
 
 // classifyJoin compares the latest version of each keypath of DST with the
-// version chains of SRC. It takes two sets of memories and no store, so
-// that another merge (a memory directory against the store) can use it.
+// version chains of SRC.
 func classifyJoin(dst map[string]ExportMemory, src map[string][]ExportMemory) joinClasses {
 	keys := make([]string, 0, len(src))
 	for kp := range src {
@@ -258,8 +258,7 @@ func (s *Store) Join(p *joinPlan, res map[string]joinResolution) (*JoinStats, er
 		}
 		st.SrcCleared++
 	}
-	// The memory directory of SRC must not carry the deletions above to the
-	// other machines: each machine runs the join itself (joinedInto).
+	// The id of SRC is an alias of DST from here on (ProjectAlias).
 	if _, err := tx.Exec("INSERT INTO joined(project_id, into_project, joined_at) VALUES(?, ?, ?) "+
 		"ON CONFLICT(project_id) DO UPDATE SET into_project=excluded.into_project, joined_at=excluded.joined_at",
 		p.Src, p.Dst, now); err != nil {
@@ -280,6 +279,21 @@ func (s *Store) Join(p *joinPlan, res map[string]joinResolution) (*JoinStats, er
 }
 
 // ---------- the verb ----------
+
+// sameMemoryState reports whether two versions hold one state: both
+// deleted, or the same content, category and topics. This is the rule by
+// which writeExec makes no new version. The source and the time are not
+// state.
+func sameMemoryState(a, b ExportMemory) bool {
+	if a.Tombstone || b.Tombstone {
+		return a.Tombstone == b.Tombstone
+	}
+	return a.Content == b.Content && a.Category == b.Category && slices.Equal(a.Topics, b.Topics)
+}
+
+// promptTerminal reports whether the user can answer a prompt. Tests
+// replace it.
+var promptTerminal = stdinIsTerminal
 
 // conflictEditor opens path in the editor of the user. Tests replace it.
 var conflictEditor = func(path string) error {
@@ -558,37 +572,4 @@ func (s *Store) JoinedAliases() ([]*Project, error) {
 		}
 	}
 	return out, nil
-}
-
-// joinedInto gives the project that "memstate join" moved project into on
-// this machine, and false for a project that was not joined.
-func joinedInto(q dbExec, project string) (string, bool, error) {
-	var into string
-	err := q.QueryRow("SELECT into_project FROM joined WHERE project_id=?", project).Scan(&into)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	return into, true, nil
-}
-
-// checkNotJoined refuses the memory directory of a project that was joined
-// into another on this machine. The store holds a deletion of each moved
-// keypath, and a later write revives the project with those deletions, so
-// a save would write a deletion file for each moved memory. Each other
-// machine would then delete the memories, also when it does not have the
-// copies in the other project yet.
-func checkNotJoined(s *Store, project string) error {
-	into, joined, err := joinedInto(s.db, project)
-	if err != nil || !joined {
-		return err
-	}
-	return fmt.Errorf("the project %s was joined into %s on this machine (memstate join), so memstate does not sync a memory directory for %s: "+
-		"a save would send the deletions of the join to the other machines. "+
-		"If this clone holds the memories of %s, run \"memstate init --hooks --project %s\" here, and give --project %s to save, load and merge. "+
-		"Else remove %s/ and the memstate hooks of this clone. "+
-		"Each other machine that holds %s runs \"memstate join %s %s\" itself",
-		project, into, project, into, into, into, memDirName, project, project, into)
 }

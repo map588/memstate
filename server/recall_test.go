@@ -65,12 +65,39 @@ func TestDeriveProject(t *testing.T) {
 	}
 }
 
+// newGitRepo makes an empty git repository with the directory name name and
+// gives its path. The git commands of the test do not read the config of
+// the developer (a global core.hooksPath changes a commit), and a test that
+// runs below a git hook does not work on the repository of that hook.
+func newGitRepo(t *testing.T, name string) string {
+	t.Helper()
+	repo := filepath.Join(t.TempDir(), name)
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", empty)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"} {
+		t.Setenv(name, "") // the test then restores the value
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	return repo
+}
+
 // A linked worktree belongs to the project of its main repository. Before
 // 2026-12-12 the project came from --show-toplevel, which is the worktree
 // directory, so each worktree got a project of its own.
 func TestDeriveProjectInWorktree(t *testing.T) {
-	r := useMemRepo(t, "Main-Repo")
-	main := filepath.Dir(r.root)
+	main := newGitRepo(t, "Main-Repo")
 	if out, err := exec.Command("git", "-C", main, "-c", "user.name=t", "-c", "user.email=t@t",
 		"-c", "core.hooksPath=", "commit", "-q", "--allow-empty", "-m", "first").CombinedOutput(); err != nil {
 		t.Fatalf("git commit: %v\n%s", err, out)

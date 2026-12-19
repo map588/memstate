@@ -161,7 +161,7 @@ func main() {
 	// own simple arg handling and don't spin up the server.
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "tree", "get", "show", "cat", "history", "log", "set", "edit", "rm", "delete", "ui", "tui", "init", "save", "load", "merge", "repo-key", "gitignore", "join", "completions", "__complete":
+		case "tree", "get", "show", "cat", "history", "log", "set", "edit", "rm", "delete", "ui", "tui", "save", "load", "join", "completions", "__complete":
 			os.Exit(cmdCLI(os.Args[1:]))
 		case "stop":
 			os.Exit(cmdStop(os.Args[2:]))
@@ -483,10 +483,7 @@ func printUsage() {
   memstated search QUERY...        alias of "memstate search"
   memstate <verb>                  browse and edit the store: tree, get,
                                    history, search, set, edit, rm, ui, join,
-                                   projects, status; init, save, load, merge
-                                   and gitignore for the memory directory
-                                   .memstate/ of a repository. See
-                                   "memstate --help".
+                                   projects, status. See "memstate --help".
   memstated upgrade [--addr HOST:PORT]
                                    download the latest release binary over this
                                    one and restart the shared daemon of this
@@ -534,8 +531,6 @@ Environment:
   MEMSTATE_RERANK_URL     default for --rerank-url (the embedding URL)
   MEMSTATE_RERANK_TIMEOUT default for --rerank-timeout (15s)
   MEMSTATE_NO_UPDATE_CHECK  set to disable the daemon's daily release check
-  MEMSTATE_MEMDIR         on: the memory directory verbs (init, save, load, merge,
-                          repo-key) run; off or unset: they refuse
 `)
 }
 
@@ -756,8 +751,7 @@ func cmdImport(args []string) int {
 	return 0
 }
 
-// printMergeStats prints what Merge did to one project. cmdImport and the
-// load of a memory directory share it.
+// printMergeStats prints what Merge did to one project.
 func printMergeStats(w io.Writer, st MergeStats) {
 	fmt.Fprintf(w, "%s: %d restored, %d updated, %d deleted, %d unchanged, %d kept (local newer)\n",
 		st.ProjectID, st.Restored, st.Updated, st.Deleted, st.Unchanged, st.SkippedOlder)

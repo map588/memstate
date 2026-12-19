@@ -41,7 +41,6 @@ var configSettings = []struct{ key, def, help string }{
 	{"MEMSTATE_IDLE_TIMEOUT", "", "shared daemon exits after this much idleness (empty: never)"},
 	{"MEMSTATE_ADDR", defaultAddr, "shared daemon address"},
 	{"MEMSTATE_DB", "~/.memstate/memstate.db", "SQLite file"},
-	{memDirSetting, "off", "memory directories (.memstate/ in git repositories): on or off"},
 }
 
 var (
@@ -215,10 +214,6 @@ func cmdConfig(args []string) int {
 				}
 				return 2
 			}
-			if key == memDirSetting && value != "" && value != "on" && value != "off" {
-				fmt.Fprintf(os.Stderr, "memstated config: the value of %s is on or off, not %q\n", key, value)
-				return 2
-			}
 			if err := writeConfigValue(path, key, value); err != nil {
 				fmt.Fprintf(os.Stderr, "memstated config: %v\n", err)
 				return 1
@@ -228,9 +223,7 @@ func cmdConfig(args []string) int {
 			} else {
 				fmt.Printf("%s=%s written to %s\n", key, value, path)
 			}
-			// The daemon does not read MEMSTATE_MEMDIR: the verbs read it at
-			// each start.
-			if addr, ok := discoverAddr(); ok && key != memDirSetting {
+			if addr, ok := discoverAddr(); ok {
 				fmt.Printf("a daemon runs at %s with the old value: `memstated restart` applies the change\n", addr)
 			}
 			return 0

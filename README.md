@@ -39,17 +39,8 @@ The script does these steps:
 3. In a terminal, it runs `memstate-mcp setup`. Setup finds Claude Code,
    Claude Desktop, Cursor and Windsurf, asks for the embedding model, and
    asks before it changes a config.
-4. It asks whether to use memory directories (`.memstate/` in git
-   repositories, see [Memories in the repository](#memories-in-the-repository-memstate-init)),
-   and writes the answer to `~/.memstate/config.env` as `MEMSTATE_MEMDIR`.
-   Without a terminal, and with no value in the file, they are off.
-5. It asks whether to install the Claude Code skill and hooks (see
-   below). With memory directories off, it does not install the
-   `memstate-merge` skill.
-6. With memory directories on, it asks whether to add `.memstate/` to the
-   global ignore file of git (`memstate gitignore`), so that each
-   repository keeps its memories on this machine until the repository opts
-   in.
+4. It asks whether to install the Claude Code skill and hooks (see
+   below).
 
 Where the files go:
 
@@ -67,12 +58,6 @@ Set these environment variables to change what the script does:
 - `MEMSTATE_INSTALL_DIR` changes the directory for the links (macOS, Linux).
 - `MEMSTATE_SETUP=0` or `1` skips or runs `memstate-mcp setup` with no prompt.
 - `MEMSTATE_INSTALL_SKILL=0` or `1` skips or installs the skill with no prompt.
-- `MEMSTATE_MEMDIR=on` or `off` turns memory directories on or off with no
-  prompt, and the script writes the value to `config.env`.
-- `MEMSTATE_GIT_IGNORE=0` or `1` skips or runs `memstate gitignore` with no
-  prompt. The verb keeps the memory directory of each repository on this
-  machine until the repository opts in (see
-  [Memories in the repository](#memories-in-the-repository-memstate-init)).
 
 For example:
 
@@ -103,7 +88,7 @@ To uninstall on macOS or Linux:
 
 ```bash
 python3 ~/.local/share/memstate/configure-claude-hook.py uninstall   # removes the hooks from settings.json
-rm -rf ~/.local/share/memstate ~/.claude/skills/memstate ~/.claude/skills/memstate-rectify ~/.claude/skills/memstate-merge ~/.claude/hooks/memstate-*.sh
+rm -rf ~/.local/share/memstate ~/.claude/skills/memstate ~/.claude/skills/memstate-rectify ~/.claude/hooks/memstate-*.sh
 rm -f ~/.local/bin/memstated ~/.local/bin/memstate ~/.local/bin/memstate-mcp
 claude mcp remove memstate --scope user
 ```
@@ -112,7 +97,7 @@ To uninstall on Windows:
 
 ```powershell
 python "$env:LOCALAPPDATA\Programs\memstate\configure-claude-hook.py" uninstall
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\memstate", "$HOME\.claude\skills\memstate", "$HOME\.claude\skills\memstate-rectify", "$HOME\.claude\skills\memstate-merge", "$HOME\.claude\hooks\memstate-*.sh"
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\memstate", "$HOME\.claude\skills\memstate", "$HOME\.claude\skills\memstate-rectify", "$HOME\.claude\hooks\memstate-*.sh"
 claude mcp remove memstate --scope user
 ```
 
@@ -209,11 +194,7 @@ memories of one project into the current form: it splits a memory that
 holds a list of facts, moves a memory away from the bare name of an
 area, corrects keypaths, and makes each text start with the question.
 `memstate_audit.py` in the memstate skill lists the memories that break
-the write rules, and it writes nothing. A third skill, `/memstate-merge`,
-goes to `~/.claude/skills/memstate-merge/`. It tells an agent to resolve
-the conflicts of a memory directory through `memstate merge --json` and
-`--answers`: it decides a conflict of form or of facts that add up, and
-asks you for each contradiction. Two hooks run on
+the write rules, and it writes nothing. Two hooks run on
 UserPromptSubmit:
 
 - `memstate-persist-reminder.sh` points you to `memstate_remember`
@@ -648,11 +629,6 @@ running daemon  127.0.0.1:8765   pid 4242   started as: memstated --addr 127.0.0
   -> `memstated restart` starts a daemon from the config above; flags it was started with still win
 ```
 
-`MEMSTATE_MEMDIR` is `on` or `off` and turns the memory directory verbs
-on (`memstate init`, `save`, `load`, `merge`, `repo-key`). With no
-value they are off. The daemon does not read it, so a change needs no
-restart.
-
 `memstated config set KEY VALUE` and `memstated config unset KEY` edit
 the file; `memstated restart` applies it to a running daemon. A restart
 or upgrade replays the flags the old daemon was started with and reads
@@ -668,8 +644,6 @@ setting that changed. `MEMSTATE_CONFIG` names another file, and
 | SQLite DB | `~/.memstate/memstate.db` (override with `MEMSTATE_DB`, and `~/` is expanded) |
 | Daemon log | `memstated.log` next to the DB (default `~/.memstate/memstated.log`) |
 | Shared daemon address | `~/.memstate/daemon.addr`, next to the DB. A `--addr` daemon writes it at startup and removes it at shutdown. |
-| Memory directory | `.memstate/` at the top of a repository, after `memstate init`: one text file for each memory of the project, for git. See [Memories in the repository](#memories-in-the-repository-memstate-init). |
-| Memory directories on or off | off (set `MEMSTATE_MEMDIR` to `on` or `off`: `memstated config set MEMSTATE_MEMDIR on`) |
 | Embedding URL | `http://127.0.0.1:11434` (override with `MEMSTATE_EMBEDDING_URL` or `--embedding-url`). A URL that ends in `/v1` selects an OpenAI-compatible API. |
 | Embed model | `nomic-embed-text` (override with `MEMSTATE_EMBED_MODEL` or `--embed-model`) |
 | Embed timeout | `60s` per embedding call (override with `MEMSTATE_EMBED_TIMEOUT` or `--embed-timeout`). Must cover a cold model load: a 4B model needs about 20s on first use. |
@@ -861,20 +835,6 @@ like export and import, so it needs no daemon. Take a backup with
 memories of SRC back makes SRC a live project again, and it is no longer
 a name for DST; join it again to move those memories.
 
-After a join, the memory directory verbs (`init`, `save`, `load` and
-their git hooks) refuse SRC on this machine, also after an import revives
-it. A save of SRC would write a deletion file for each moved memory, and
-each other machine would delete those memories at its next load, also
-before it has the copies in DST. The verbs do not follow the second name,
-because the clone of SRC can be another repository, and a save there would
-put the memories of DST into its git. When the clone holds the memories of
-DST, run `memstate init --hooks --project DST` in it, and give
-`--project DST` to a `save` or `load` by hand. Else remove `.memstate/`
-and the memstate hooks from that clone. A memory directory holds no
-project id, so a machine that calls the project by another name syncs with
-it as it is. A machine that holds SRC as a project of its own runs
-`memstate join SRC DST` itself.
-
 ### Terminal browser (`memstate ui`)
 
 `memstate ui` opens the store in a full-screen browser. It starts on the
@@ -945,274 +905,6 @@ new shell:
 ```bash
 memstate completions zsh > "${fpath[1]}/_memstate"
 ```
-
-## Memories in the repository (`memstate init`)
-
-The store is one SQLite file on one machine. To share the memories of a
-project with your other machines, put a text copy of them into the
-repository and let git carry it.
-
-Memory directories are off until you turn them on on each machine. The
-install script asks; to change the answer later:
-
-```bash
-memstated config set MEMSTATE_MEMDIR on    # or off
-```
-
-With the setting not `on`, `init`, `save`, `load`, `merge` and
-`repo-key` refuse and print that command. The git hooks of an earlier
-`memstate init --hooks` do nothing: with `off` they say nothing, and with
-no value they print one line in a repository that has a `.memstate/`.
-The index hook (`git reset -q -- .memstate`) is a plain git command and
-still runs after each commit, as before: it sets the index entries of
-`.memstate/` to those of the commit. A repository of other
-people that holds a `.memstate/` changes nothing on your machine: only
-`memstate load` reads the directory.
-
-```bash
-memstate init            # make .memstate/ in this repository, then load and save
-memstate init --hooks    # the same, and git saves and loads from then on
-memstate save            # store -> files
-memstate load            # files -> store
-```
-
-`memstate init` makes the memory directory `.memstate/` at the top of the
-repository. It holds one text file for each memory of the project:
-
-```
-.memstate/
-  memstate.json               the marker of the directory, with its options
-  .gitattributes              git must not change the line ends of a memory
-  decisions/use_wal.md        the memory at decisions.use_wal
-```
-
-```
----
-keypath: "decisions.use_wal"
-updated: "2026-12-08T14:03:22Z"
-category: "decision"
-topics: ["storage","sqlite"]
----
-WAL, because a reader must not wait for a writer.
-```
-
-To commit the directory or to ignore it is your decision: `init` does not
-change `.gitignore`. A committed directory shows each memory of the project
-to each person who can read the repository. Read the files before the first
-commit to a public repository.
-
-To keep the memories on each machine by default, and share them only in
-the repositories that you select, run `memstate gitignore` one time on
-each machine. The install script asks for it.
-
-```bash
-memstate gitignore                 # add .memstate/ to the global ignore file of git
-echo '!.memstate/' >> .gitignore   # in a repository that shares its memories; commit this line
-```
-
-`memstate gitignore` adds `.memstate/` to the file that git reads as its
-global ignore file (`core.excludesFile`, else `~/.config/git/ignore`).
-Then it asks git if the rule works. A line in the `.gitignore` of a
-repository overrides a global rule, so `!.memstate/` makes that repository
-share its memories. The line is in the repository, so each clone on each
-machine shares them too. `memstate init` tells you which case applies to
-the repository. The hooks do not stage a directory that git ignores.
-
-A repository that becomes public later, or a fork of it, shows each memory
-that was ever committed. Git history keeps the files after you delete the
-directory.
-
-The store stays the place where memstate searches. The files are a copy for
-git, and the three verbs open the SQLite file directly, so they need no
-daemon.
-
-- **Each machine writes only its own files**, below a directory with its
-  host name: `.memstate/mattbook/decisions/use_wal.md`. Two machines thus
-  never change one file, and git merges their work with no conflict.
-- **`memstate save`** writes the memories that changed in the store since
-  the last save or load to the files of this machine. `git status` thus
-  shows the memories that changed.
-- **`memstate load`** saves first, then brings the changes of the other
-  machines into the store. A file holds text only: no vector and no model
-  name. After a load this machine makes its own vectors with its own
-  embedding model, and it uses its own reranker.
-- **A version counter decides, not the time.** Each file holds a counter
-  for each machine that changed the memory (`clock: {"mattbook":3}`). A
-  change that a machine makes after it loaded the change of another
-  machine replaces that change, also when the clock of the computer is
-  wrong. When a machine changes its own memory, it removes its file at the
-  next save if a file of another machine replaces it.
-- **Two changes that did not see each other are a conflict.** Example: two
-  machines change one memory before each loads the change of the other.
-  memstate does not select one. `load` lists the keypath on each machine,
-  and each store keeps its own version until `memstate merge` resolves
-  the conflict. Two changes to the same text are not a conflict.
-- A delete becomes a file with `deleted: true`, so that the delete reaches
-  the other machines.
-- The project is the one of the directory name, as for each other verb.
-  When a clone has another directory name, use `--project ID`. The shared
-  scope never goes into a repository.
-- Do not edit a memory file by hand. Change the memory with the tools or
-  with `memstate edit`, then save.
-
-A directory from memstate 0.13 (format 1, newest wins) is refused by save
-and load. Run `memstate init` on one machine: it loads the old files one
-last time with the old rule, removes them, and writes the files of format 2.
-Commit the result, and run `memstate init` on each other machine after the
-pull. memstate 0.13 refuses a directory of format 2.
-
-The files of format 1 hold no version counter, so on each other machine
-each memory whose version differs from the converted files is a conflict
-after the pull. Run `memstate merge --newest` there to apply the old rule
-one time.
-
-### Conflicts (`memstate merge`)
-
-`memstate merge` saves, as `load` does, then shows each conflict: each
-version that the files of the machines hold, and the version of this store.
-Select one version, edit a new text between the markers (an empty text
-deletes the memory), skip the keypath or quit. The answer is a new version
-that replaces each version of the conflict on each machine after the next
-commit, push, pull and load.
-
-```bash
-memstate merge                # ask for each conflict (needs a terminal)
-memstate merge --ours         # keep the version of this store, when it is one of the versions in conflict
-memstate merge --theirs       # take the version of the other machine, when only one other version exists
-memstate merge --newest       # take the version with the newest time
-memstate merge --json         # list the conflicts as JSON, change nothing but the save
-memstate merge --answers FILE # apply answers, - for stdin
-```
-
-- When two machines resolve one conflict to the same text, they agree.
-  When they resolve it to two texts, that is a new conflict.
-- `--json` and `--answers` are the interface for a program, such as the
-  `/memstate-merge` skill. Each conflict in the JSON has a `guard`, and each
-  option has an `id`. An answer is `{"keypath", "guard", "take": "<id>"}`,
-  `{"keypath", "guard", "content": "<text>"}` or
-  `{"keypath", "guard", "delete": true}` in `{"answers": [...]}`. An
-  answer whose conflict changed after the question (a pull, a load or a
-  write) does not apply, and merge exits 1. Run it again.
-- A strategy selects only among the versions in conflict. The store can
-  hold a version that a file of another machine replaced already. merge
-  shows it, marked "replaced", but no strategy selects it, so the version
-  counters decide and not the time.
-- In a three-way conflict, `--theirs` selects nothing. Answer in a
-  terminal or by `--answers`. merge exits 1 when a conflict is left.
-
-`memstate init --hooks` lets git move the memories. It adds three hooks to
-the local git config of this clone:
-
-| Hook | Git event | What it does |
-|---|---|---|
-| `memstate-save` | `pre-commit` | `memstate save`, then `git add .memstate`, so that the commit holds the memories of that moment. It does not stage a directory that git ignores. |
-| `memstate-load` | `post-merge`, `post-checkout`, `post-rewrite` | `memstate load`, after a pull, a merge, a branch change and a rebase. |
-| `memstate-index` | `post-commit` | `git reset -q -- .memstate`. `git commit <path>` gives the save hook a temporary index, so the memory files go into the commit and not into the index. This hook puts them into the index too. After each other commit it changes nothing. |
-
-```bash
-git config --local --get-regexp '^hook\.memstate'        # show the hooks
-git config --local --remove-section hook.memstate-save   # remove them
-git config --local --remove-section hook.memstate-load
-git config --local --remove-section hook.memstate-index
-```
-
-- `init` writes no hook file. A hook manager, a global `core.hooksPath` and
-  the hooks of other tools stay as they are, and git runs them as before.
-- Git does not copy the config of a clone, so run `memstate init --hooks`
-  one time in each clone. Without `--hooks`, nothing runs by itself.
-- The hooks need a git that runs hooks from its config (`git hook list`;
-  tested with git 2.56). On an older git, `init --hooks` adds nothing and
-  prints the three commands, which you can call from hooks of your own.
-- A hook never stops git. When it cannot do its work, it prints the reason
-  and git continues. It prints nothing when no memory changed.
-- A hook does not make a project. In a work tree or a clone with another
-  directory name, give the project to init
-  (`memstate init --hooks --project ID`), and the hooks use it. The hooks
-  keep a `--db` in the same way.
-- After a load that brought memories in, the hook makes their vectors. A
-  pull with many new memories thus takes longer on a machine with an
-  embedding server.
-- `git reset --hard` and `git stash pop` run no hook. Run `memstate load`
-  after them when they changed `.memstate/`.
-
-Limits:
-
-- Two branches of one machine that each commit after one memory changed
-  give a normal git conflict in that file. `load` and `save` refuse a
-  file with conflict markers, name it, and change nothing.
-- A file with `deleted: true` stays in the directory. A purge
-  (`memstate ui`, `X`) removes the file of this machine at the next save,
-  but git history keeps the text.
-- A machine whose daemon runs on another machine (`MEMSTATE_ADDR`) has no
-  local store, so the three verbs do nothing useful there.
-- `load` puts the text of a repository into your store, and the recall hook
-  shows memories to a model. Load only a repository that you trust, as you
-  do with its `CLAUDE.md`. In an encrypted directory (below), only a
-  person who has the key can write a memory that `load` reads.
-
-### Encrypted memory directory (`memstate repo-key`)
-
-An encrypted directory holds the memories of a project in any repository,
-also a public one. Only a machine that has the key reads them. The key is
-32 random bytes, one key for each directory. It stays outside the
-repository, in `~/.memstate/keys/<key id>.key` (the directory of the store
-file, mode 0600), so no `git add` can commit it.
-
-```bash
-memstate repo-key --new [--hooks]   # first machine: make a key and an encrypted .memstate/, then init
-memstate repo-key --get             # print the key, only to a terminal
-memstate repo-key --set             # another machine: paste the key (no echo), or give it on stdin
-memstate init --hooks               # then load the memories and add the hooks
-memstate repo-key                   # the key id, and whether this machine has the key
-```
-
-- `--get` prints the key only to a terminal. An agent runs a command with
-  a pipe, so an agent cannot read the key, and the key does not go into a
-  transcript or into a summary that memstate stores. Copy the key by hand.
-  Do not run `--get` through a chat that shows the output of a command
-  (such as `! memstate repo-key --get` in Claude Code).
-- `--set` reads the key from a terminal with no echo, or from stdin. It
-  never takes the key as an argument, which shell history and `ps` show.
-  It refuses a key whose id is not the id in `memstate.json`, and stores
-  nothing.
-- Each memory is one file `.memstate/<host>/<32 hex>.enc`: AES-256-GCM of
-  the whole memory file (keypath, clock, time, category, topics, content).
-  The name is an HMAC of the keypath. The path of the file is part of the
-  authenticated data, so a file that someone moves or copies does not
-  open. A save with no change writes no new ciphertext.
-- `memstate.json` is plain text, so each clone records the key id in its
-  local git config (`memstate.keyid`, which git does not push). A
-  directory whose `memstate.json` then names no key, or another key, is
-  refused before any write: a person without the key cannot make your
-  machine read plain files or write your memories in plain text. Another
-  clone of the same project has its own record, and can be plain.
-- `--forget` removes the record of this clone. It works when the memory
-  directory is gone, and the key file stays in the key store. Use it only
-  to start again with a new key (`--forget`, then `--new`), not to
-  accept a `memstate.json` that lost its encryption block.
-- `--new` does not encrypt a plain directory: git history keeps the plain
-  text. If the plain directory was never committed, remove it and run
-  `--new` again.
-
-What the encryption hides, and what it does not:
-
-- Hidden: the content, keypath, category, topics, source and time of each
-  memory.
-- Visible: the host names, the number of memories of each host, the size
-  of each memory (about), which memories change in a commit, the key id.
-- A person who can push but has no key can delete files or put back an
-  old file from git history. A machine that loaded the newer version
-  keeps it; a new clone reads what the files hold.
-- A person with the key reads all of the git history and can write
-  memories. There is no rotation. For a new key, remove the directory
-  from the repository, run `memstate repo-key --forget` in each clone,
-  and run `--new` in one of them.
-- The guard against a changed `memstate.json` starts when a clone uses
-  the key (`--new`, `--set`, or the first verb that opens the
-  directory). A clone that never used it reads a plain directory as plain.
-- A lost key makes the files unreadable. The store of each machine keeps
-  its memories.
-- The local store stays plain. Disk encryption covers it.
 
 ## How the pieces fit
 

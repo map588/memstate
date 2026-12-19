@@ -19,15 +19,6 @@
 #                           (default: run it when a terminal is present)
 #   MEMSTATE_INSTALL_SKILL  1 installs the Claude Code skill and hooks, 0 skips
 #                           them (default: ask when a terminal is present)
-#   MEMSTATE_MEMDIR         on uses memory directories (.memstate/ in git
-#                           repositories, shared through git), off does not.
-#                           The script writes the value to config.env. Default:
-#                           the value in config.env, else ask when a terminal is
-#                           present, else off. When off, the script does not
-#                           install the memstate-merge skill and skips the git
-#                           ignore step.
-#   MEMSTATE_GIT_IGNORE     1 adds .memstate/ to the global ignore file of git,
-#                           0 skips it (default: ask when a terminal is present)
 #   MEMSTATE_DOWNLOAD_URL   directory (http:// or file://) that holds the
 #                           release assets; for tests of a local `make release`
 #
@@ -35,7 +26,7 @@
 # layout as the repository, so the MCP proxy finds the daemon next to it:
 #   server/memstated        the daemon
 #   client/                 the MCP proxy and its node_modules
-#   skill/ skill-rectify/ skill-merge/ hooks/ configure-claude-hook.py   the Claude Code skills and hooks
+#   skill/ skill-rectify/ hooks/ configure-claude-hook.py   the Claude Code skills and hooks
 # MEMSTATE_INSTALL_DIR gets three links: memstated, memstate (the human CLI)
 # and memstate-mcp. Run the script again to update both parts.
 set -euo pipefail
@@ -67,15 +58,6 @@ check01() {
   case "${!1:-}" in
     ""|0|1) ;;
     *) die "$1 must be 0 or 1, not '${!1}'" ;;
-  esac
-}
-
-# check_on_off stops the script when the variable named $1 is set to a
-# value other than on or off.
-check_on_off() {
-  case "${!1:-}" in
-    ""|on|off) ;;
-    *) die "$1 must be on or off, not '${!1}'" ;;
   esac
 }
 
@@ -133,24 +115,18 @@ install_skill() {
     return 0
   fi
   local skill_dir="$CLAUDE_HOME/skills/memstate" hooks_dir="$CLAUDE_HOME/hooks"
-  # The pre-compact skill of an older release. The compact hook replaced
-  # it, so the script only removes it.
-  local precompact_dir="$CLAUDE_HOME/skills/memstate-precompact"
+  # Skills of older releases, which the script only removes: the compact
+  # hook replaced memstate-precompact, and memstate-merge worked on memory
+  # directories, which are gone.
+  local precompact_dir="$CLAUDE_HOME/skills/memstate-precompact" merge_dir="$CLAUDE_HOME/skills/memstate-merge"
   mkdir -p "$CLAUDE_HOME/skills" "$hooks_dir"
-  rm -rf "$skill_dir" "$precompact_dir"
+  rm -rf "$skill_dir" "$precompact_dir" "$merge_dir"
   cp -R "$ROOT/skill" "$skill_dir"
   # The rectify skill came after v0.11.0, so an older release has none.
   local rectify_dir="$CLAUDE_HOME/skills/memstate-rectify"
   if [ -d "$ROOT/skill-rectify" ]; then
     rm -rf "$rectify_dir"
     cp -R "$ROOT/skill-rectify" "$rectify_dir"
-  fi
-  # The merge skill came after v0.13.2, so an older release has none. It
-  # works on memory directories, so a machine with them off does not get it.
-  local merge_dir="$CLAUDE_HOME/skills/memstate-merge"
-  rm -rf "$merge_dir"
-  if [ -d "$ROOT/skill-merge" ] && [ "$memdir" != off ]; then
-    cp -R "$ROOT/skill-merge" "$merge_dir"
   fi
   local hook hook_paths=()
   # This script installs a release that can be older than the script: the
@@ -176,47 +152,12 @@ install_skill() {
   log "the recall hook needs a shared daemon: set MEMSTATE_ADDR, or start 'memstated --addr 127.0.0.1:8765'"
 }
 
-# memdir is on, off, or "release" for a release from before the setting.
-memdir=release
-
-# choose_memdir BIN sets memdir. The value comes from MEMSTATE_MEMDIR (the
-# script writes it to config.env), else from config.env, else from a
-# question in a terminal (the script writes the answer). With none of these
-# it is off, and config.env stays without a value, which means off.
-choose_memdir() {
-  local bin="$1" path
-  path="$("$bin" config path </dev/null)"
-  if [ -n "${MEMSTATE_MEMDIR:-}" ]; then
-    memdir="$MEMSTATE_MEMDIR"
-    "$bin" config set MEMSTATE_MEMDIR "$memdir" </dev/null >/dev/null
-    log "memory directories are $memdir (MEMSTATE_MEMDIR in $path)"
-    return 0
-  fi
-  if [ -f "$path" ] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?MEMSTATE_MEMDIR[[:space:]]*=' "$path"; then
-    memdir=off
-    grep -Eq '^[[:space:]]*(export[[:space:]]+)?MEMSTATE_MEMDIR[[:space:]]*=[[:space:]]*["'"'"']?on["'"'"']?[[:space:]]*$' "$path" && memdir=on
-    log "memory directories are $memdir (MEMSTATE_MEMDIR in $path)"
-    return 0
-  fi
-  if has_tty && ask "Use memory directories? memstate init then keeps the memories of a git repository in .memstate/, and git shares them between your machines. With no, save and load stop in each repository that has a .memstate/ already." n; then
-    memdir=on
-  else
-    memdir=off
-  fi
-  if has_tty; then
-    "$bin" config set MEMSTATE_MEMDIR "$memdir" </dev/null >/dev/null
-  fi
-  log "memory directories are $memdir. To change it: memstated config set MEMSTATE_MEMDIR on (or off)"
-}
-
 # The script body is one function that runs on the last line. Bash then
 # reads the whole script before it runs a command, so a download that
 # stops part way runs nothing.
 main() {
   check01 MEMSTATE_SETUP
   check01 MEMSTATE_INSTALL_SKILL
-  check01 MEMSTATE_GIT_IGNORE
-  check_on_off MEMSTATE_MEMDIR
   command -v curl >/dev/null 2>&1 || die "curl is required"
   command -v tar >/dev/null 2>&1 || die "tar is required"
 
@@ -355,16 +296,6 @@ main() {
     log "to connect memstate to your MCP clients, run: memstate-mcp setup"
   fi
 
-  # memdir is on or off: memory directories on this machine. A release
-  # from before MEMSTATE_MEMDIR has the verbs on, and the script then keeps
-  # the steps of that release (the value "release").
-  local bin="$ROOT/server/memstated" help
-  help="$("$bin" --help </dev/null 2>&1 || true)"
-  memdir=release
-  case "$help" in
-    *MEMSTATE_MEMDIR*) choose_memdir "$bin" ;;
-  esac
-
   local skill_default=n
   [ -d "$CLAUDE_HOME" ] && skill_default=y
   case "${MEMSTATE_INSTALL_SKILL:-}" in
@@ -378,28 +309,6 @@ main() {
       fi
       ;;
   esac
-
-  # memstate gitignore keeps the memory directory of each repository on
-  # this machine until the repository opts in with the line !.memstate/ in
-  # its .gitignore. It asks only in a terminal; without one it says how to
-  # make the change. A release from before the verb does not have it, and
-  # the help text says if the verb is there.
-  if [ "$memdir" = off ]; then
-    : # memory directories are off: there is nothing to ignore.
-  elif [ "${MEMSTATE_GIT_IGNORE:-}" != 0 ]; then
-    case "$help" in
-      *gitignore*)
-        if [ "${MEMSTATE_GIT_IGNORE:-}" = 1 ]; then
-          "$bin" gitignore </dev/null
-        elif has_tty; then
-          "$bin" gitignore --ask </dev/tty
-        else
-          "$bin" gitignore --ask </dev/null
-        fi || log "warning: memstate gitignore failed. Run it again later: memstate gitignore"
-        ;;
-      *) log "this release has no 'memstate gitignore'. Skipped the git ignore step." ;;
-    esac
-  fi
 
   log "done. Later, run this script again to update memstated and memstate-mcp together."
 }

@@ -62,17 +62,6 @@ CREATE TABLE IF NOT EXISTS meta (
   value TEXT NOT NULL
 );
 
--- The base of the memory directory (memdir.go): per keypath, the clock of
--- the files and the state that this store last synced. Local to one store,
--- like purged.
-CREATE TABLE IF NOT EXISTS memdir_base (
-  project_id TEXT NOT NULL,
-  keypath    TEXT NOT NULL,
-  clock      TEXT NOT NULL,
-  state      TEXT NOT NULL,
-  PRIMARY KEY (project_id, keypath)
-);
-
 -- One row per keypath that a human purged (purge.go). Import does not
 -- restore the versions of a keypath that are not newer than purged_at.
 CREATE TABLE IF NOT EXISTS purged (
@@ -83,8 +72,7 @@ CREATE TABLE IF NOT EXISTS purged (
 );
 
 -- One row for each project that memstate join moved into another project
--- (join.go). The memory directory verbs refuse that project, so the
--- deletions of the join do not reach the other machines through git.
+-- (join.go). Store.ProjectAlias reads it.
 CREATE TABLE IF NOT EXISTS joined (
   project_id   TEXT    PRIMARY KEY,
   into_project TEXT    NOT NULL,
