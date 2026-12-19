@@ -12,6 +12,10 @@ node_modules
 # TS build output — regenerated via `npm run build`
 /client/dist/
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # Local scratch
 /tmp/
 .cache/
