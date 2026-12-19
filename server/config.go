@@ -9,8 +9,8 @@ package main
 //
 // and no other code has to know the file exists: NewEmbedder, envThreshold,
 // the idle timeout, discoverAddr and the CLI all keep reading os.Getenv.
-// The MCP proxy (client/src/config.ts) and the Python scripts
-// (client/skill/scripts/_client.py) apply the same file with the same rule.
+// The MCP proxy (client/src/config.ts) applies the same file with the same
+// rule.
 // MEMSTATE_CONFIG names another file; MEMSTATE_CONFIG=off skips it, which
 // is how tests and smoke runs stay hermetic.
 

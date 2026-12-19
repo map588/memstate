@@ -19,8 +19,8 @@ import { configFilePath, writeConfigValue } from "./config.js";
  * The proxy resolves the Go binary at runtime via MEMSTATE_BIN or the
  * sibling `server/memstated` path, so this config is machine-agnostic.
  * Settings (embedding server, model, threshold) do NOT live here: they go
- * to ~/.memstate/config.env, which the proxy, the daemon and the scripts
- * all read, so rerunning setup or an installer never loses them.
+ * to ~/.memstate/config.env, which the proxy and the daemon
+ * read, so rerunning setup or an installer never loses them.
  */
 function mcpConfigTemplate(entryPath: string): Record<string, unknown> {
   return {

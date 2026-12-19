@@ -168,7 +168,7 @@
     function Install-Skill {
         $python = Find-Python
         if (-not $python) {
-            Say 'warning: Python 3 not found. The skill scripts and the hook setup need it.'
+            Say 'warning: Python 3 not found. The hook setup needs it.'
             Say 'skipped the Claude Code skill.'
             return
         }

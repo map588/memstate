@@ -110,7 +110,7 @@ for (let i = 0; i < 3; i++) if (tag[i] !== last[i]) process.exit(tag[i] < last[i
 
 install_skill() {
   if ! command -v python3 >/dev/null 2>&1; then
-    log "warning: python3 not found. The skill scripts and the hook setup need it."
+    log "warning: python3 not found. The hook setup needs it."
     log "skipped the Claude Code skill."
     return 0
   fi

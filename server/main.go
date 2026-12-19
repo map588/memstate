@@ -67,8 +67,8 @@ func addrFilePath() string {
 }
 
 // daemonLogPath is the daemon log, next to the database. The MCP proxy
-// (openDaemonLog) and the Python scripts (_spawn_child) use the same rule, so
-// a daemon on a test database does not write to the log of the user's daemon.
+// (openDaemonLog) uses the same rule, so a daemon on a test database does not
+// write to the log of the user's daemon.
 func daemonLogPath() string {
 	return filepath.Join(filepath.Dir(defaultDBPath()), "memstated.log")
 }

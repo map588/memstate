@@ -1139,13 +1139,11 @@ async function main() {
         check("worktree: the default project is the main repository's",
           !f.isError && f.data.project_id === "wt_main",
           JSON.stringify(f));
+        const s = await call(w, "memstate_set", { keypath: "notes.worktree", value: "v" });
+        check("worktree: a write lands in the main repository's project",
+          !s.isError && s.data.project_id === "wt_main",
+          JSON.stringify(s));
       });
-      const wtPy = process.platform === "win32" ? "python" : "python3";
-      const wtSet = path.resolve(__dirname, "..", "skill", "scripts", "memstate_set.py");
-      const ws = spawnSync(wtPy, [wtSet, "--keypath", "notes.worktree", "--value", "v"], { cwd: wtDir, env, encoding: "utf8" });
-      check("worktree (python): a write lands in the main repository's project",
-        ws.status === 0 && ws.stdout.includes("wt_main") && !ws.stdout.includes("wt_feature"),
-        JSON.stringify({ code: ws.status, out: ws.stdout, err: ws.stderr }));
     }
     // Skipped when the home directory itself is a git repository.
     let homeIsRepo = true;
@@ -1199,140 +1197,6 @@ async function main() {
       !r.isError && r.data.project_id === "fresh_explicit",
       JSON.stringify(r));
 
-    // The Python skill scripts apply the same rule, one-shot, with
-    // --new-project. Each run spawns its own child daemon on the same DB.
-    const PY = process.platform === "win32" ? "python" : "python3";
-    const SET_PY = path.resolve(__dirname, "..", "skill", "scripts", "memstate_set.py");
-    const py = (cwd, args) => {
-      const out = spawnSync(PY, [SET_PY, ...args], { cwd, env, encoding: "utf8" });
-      return { code: out.status, err: out.stderr, out: out.stdout };
-    };
-    const pyCwd = path.join(tmp, "gate_py");
-    fs.mkdirSync(pyCwd);
-    const readyBeforePy = readyLines(daemonLog);
-    let p = py(pyCwd, ["--keypath", "notes.a", "--value", "v"]);
-    check("gate (python): a write that would create the cwd project is refused",
-      p.code !== 0 && p.err.includes("--new-project") && p.err.includes('"gate_py"'),
-      JSON.stringify(p));
-    p = py(pyCwd, ["--keypath", "notes.a", "--value", "v", "--new-project"]);
-    check("gate (python): --new-project creates the cwd project",
-      p.code === 0 && p.out.includes('"gate_py"'),
-      JSON.stringify(p));
-    p = py(pyCwd, ["--keypath", "notes.b", "--value", "w"]);
-    check("gate (python): once the project exists, writes need no flag",
-      p.code === 0,
-      JSON.stringify(p));
-    // The scripts make the same three refusals and give the same hints as
-    // the proxy (user request of 2026-11-19). The rules are a second
-    // implementation in _client.py, so each one has a check here.
-    const REM_PY = path.resolve(__dirname, "..", "skill", "scripts", "memstate_remember.py");
-    const pyRem = (args) => {
-      const out = spawnSync(PY, [REM_PY, ...args], { cwd: pyCwd, env, encoding: "utf8" });
-      return { code: out.status, err: out.stderr, out: out.stdout };
-    };
-    const pyBullets = Array.from({ length: 5 }, (_, i) => `- fact number ${i} about the build`).join("\n");
-    p = py(pyCwd, ["--keypath", "gotchas", "--value", "all the traps"]);
-    check("refuse (python): a write to the name of an area",
-      p.code === 1 && p.err.includes('"gotchas" is an area') && p.err.includes("gotchas.<topic>"), JSON.stringify(p));
-    p = py(pyCwd, ["--keypath", "Notes.Self-Test", "--value", "a fact"]);
-    check("refuse (python): a keypath that is not snake_case, and the error gives the corrected one",
-      p.code === 1 && p.err.includes('"notes.self_test"'), JSON.stringify(p));
-    const pyToken = "ghp_" + "a1B2c3D4e5F6".repeat(3);
-    p = py(pyCwd, ["--keypath", "config.deploy_login", "--value", `the deploy uses ${pyToken}`]);
-    check("refuse (python): a value with a credential, and the error does not repeat it",
-      p.code === 1 && p.err.includes("a GitHub token") && !p.err.includes(pyToken), JSON.stringify(p).replace(pyToken, "<cut>"));
-    const pyRepoKey = "msk1_" + "a1B2c3D4e5_-".repeat(4).slice(0, 43);
-    p = py(pyCwd, ["--keypath", "config.repo_key", "--value", `the key of .memstate is ${pyRepoKey}`]);
-    check("refuse (python): a value with a memstate repository key, and the error does not repeat it",
-      p.code === 1 && p.err.includes("a memstate repository key") && !p.err.includes(pyRepoKey), JSON.stringify(p).replace(pyRepoKey, "<cut>"));
-    p = py(pyCwd, ["--keypath", "config.deploy_login", "--value", "The password is in the vault of the team."]);
-    check("refuse (python): a note that names a password is stored, with no hint",
-      p.code === 0 && !p.out.includes('"hint"'), JSON.stringify(p));
-    p = py(pyCwd, ["--keypath", "notes.build_list", "--value", pyBullets]);
-    check("hint (python): a value with five list items gets a hint",
-      p.code === 0 && /"hint": "5 list items/.test(p.out), JSON.stringify(p));
-    p = py(pyCwd, ["--keypath", "notes.long_text", "--value", "word ".repeat(400)]);
-    check("hint (python): a value above 1500 bytes gets a hint",
-      p.code === 0 && /"hint": "2000 bytes/.test(p.out), JSON.stringify(p).slice(0, 300));
-    p = py(pyCwd, ["--keypath", "notes.where_to_look", "--value", "See notes.a, notes.b and decisions.c."]);
-    check("hint (python): a short memory that names three keypaths gets a hint",
-      p.code === 0 && /names 3 other keypaths/.test(p.out), JSON.stringify(p));
-    p = pyRem(["--content", "## Gotchas\nloose text\n\n## Decisions\n\n### Use sqlite\nOne file.\n"]);
-    check("refuse (python): a heading that is an area with text below it",
-      p.code === 1 && p.err.includes("gotchas") && p.err.includes("is an area"), JSON.stringify(p));
-    p = pyRem(["--keypath", "decisions", "--content", "every decision"]);
-    check("refuse (python): memstate_remember.py with the name of an area as keypath",
-      p.code === 1 && p.err.includes('"decisions" is an area'), JSON.stringify(p));
-    p = pyRem(["--root", "My-Notes", "--content", "## A\n\n### B\ntext\n"]);
-    check("refuse (python): a root that is not snake_case",
-      p.code === 1 && p.err.includes('root "My-Notes"'), JSON.stringify(p));
-    p = pyRem(["--content", "## Decisions\n\n### Use sqlite\nOne file.\n"]);
-    check("refuse (python): one fact below each heading is stored, so the refused summary wrote nothing",
-      p.code === 0 && p.out.includes('"action": "created"') && !p.out.includes('"hint"'), JSON.stringify(p));
-    p = pyRem(["--content", "Loose text with no heading."]);
-    check("hint (python): text with no heading says where it went",
-      p.code === 0 && /"hint": "The text before the first heading/.test(p.out), JSON.stringify(p));
-    p = pyRem(["--keypath", "task.summary.2026_11_19", "--content", "## Done\n" + pyBullets + "\n" + "word ".repeat(400)]);
-    check("hint (python): a task summary gets no hint",
-      p.code === 0 && !p.out.includes('"hint"'), JSON.stringify(p).slice(0, 300));
-    // memstate_audit.py applies the write rules to the memories that the
-    // store holds. The project gate_py holds one memory for each hint rule
-    // from the checks above.
-    const AUDIT_PY = path.resolve(__dirname, "..", "skill", "scripts", "memstate_audit.py");
-    const au = spawnSync(PY, [AUDIT_PY], { cwd: pyCwd, env, encoding: "utf8" });
-    const audit = au.status === 0 ? JSON.parse(au.stdout) : { findings: [], by_rule: {} };
-    const auditRule = (kp) => audit.findings.filter((f) => f.keypath === kp).map((f) => f.rule).join(",");
-    check("audit (python): each stored memory that breaks a hint rule is a finding, and no other memory is",
-      au.status === 0 && audit.project_id === "gate_py" &&
-      auditRule("notes.build_list") === "list_items" && auditRule("notes.long_text") === "size" &&
-      auditRule("notes.where_to_look") === "index" && auditRule("preamble") === "preamble" &&
-      auditRule("task.summary.2026_11_19") === "" && auditRule("notes.a") === "" &&
-      audit.findings.length === 4 && audit.by_rule.size === 1 && !au.stdout.includes("fact number"),
-      JSON.stringify({ code: au.status, err: au.stderr, out: (au.stdout || "").slice(0, 900) }));
-    // The scripts cannot store a memory that breaks a refusal rule, so
-    // these rules are checked on audit_memory directly.
-    const auditUnit = spawnSync(PY, ["-c", [
-      "import json, sys",
-      "sys.path.insert(0, sys.argv[1])",
-      "from _client import audit_memory",
-      "rules = lambda k, c, s=False: [f['rule'] for f in audit_memory(k, c, s)]",
-      "print(json.dumps({",
-      "  'area': rules('gotchas', 'one trap'),",
-      "  'area_shared': rules('preferences', 'x', True),",
-      "  'format': audit_memory('Notes.Self-Test', 'a fact'),",
-      "  'secret': audit_memory('config.login', 'the deploy uses ' + sys.argv[2]),",
-      "  'clean': rules('decisions.use_sqlite', 'One file.'),",
-      "}))",
-    ].join("\n"), path.dirname(AUDIT_PY), pyToken], { env, encoding: "utf8" });
-    const unit = auditUnit.status === 0 ? JSON.parse(auditUnit.stdout) : null;
-    check("audit (python): an area keypath, a bad keypath and a credential are findings, and the credential is not printed",
-      unit !== null && unit.area.join() === "area_keypath" && unit.area_shared.length === 0 &&
-      unit.format[0].rule === "keypath_format" && unit.format[0].use === "notes.self_test" &&
-      unit.secret[0].rule === "credential" && unit.secret[0].detail.includes("a GitHub token") &&
-      !auditUnit.stdout.includes(pyToken) && unit.clean.length === 0,
-      JSON.stringify({ code: auditUnit.status, err: auditUnit.stderr, out: (auditUnit.stdout || "").replace(pyToken, "<cut>") }));
-    check("log (python): the scripts write the daemon log next to MEMSTATE_DB",
-      readyLines(daemonLog) > readyBeforePy,
-      `${readyLines(daemonLog)} MEMSTATE_READY lines, ${readyBeforePy} before the Python runs`);
-    p = py(nearCwd, ["--keypath", "notes.a", "--value", "v", "--new-project"]);
-    check("gate (python): a cwd that looks like an existing project is refused",
-      p.code !== 0 && p.err.includes(`"${PROJECT}"`),
-      JSON.stringify(p));
-    p = py(pyCwd, ["--project", "fresh_py", "--keypath", "notes.a", "--value", "v"]);
-    check("gate (python): an explicit project that does not exist is refused without --new-project",
-      p.code !== 0 && p.err.includes("--new-project"),
-      JSON.stringify(p));
-    if (!homeIsRepo) {
-      p = py(os.homedir(), ["--keypath", "notes.a", "--value", "v", "--new-project"]);
-      check("gate (python): a write from the home directory is refused",
-        p.code !== 0 && p.err.includes("home directory"),
-        JSON.stringify(p));
-      p = py(os.homedir(), ["--scope", "shared", "--keypath", "preferences.gate_py", "--value", "v"]);
-      check("gate (python): the shared scope is open from the home directory",
-        p.code === 0,
-        JSON.stringify(p));
-    }
-
     if (!homeIsRepo) {
       r = await call(client, "memstate_set", { project_id: homeId, keypath: "notes.a", value: "v", new_project: true });
       check("home: the home directory's name is refused as an explicit write target",
@@ -1342,10 +1206,6 @@ async function main() {
       check("home: reading the home directory's name stays possible for migration",
         !r.isError,
         JSON.stringify(r));
-      p = py(pyCwd, ["--project", homeId, "--keypath", "notes.a", "--value", "v", "--new-project"]);
-      check("home (python): the home directory's name is refused as an explicit write target",
-        p.code !== 0 && p.err.includes("home directory"),
-        JSON.stringify(p));
     }
 
     // Ids that start with "_" are reserved; the shared scope is scope="shared".
@@ -1357,15 +1217,55 @@ async function main() {
     check("reserved: list_projects hides _shared",
       !listed.isError && listed.data.projects.length > 0 && !listed.data.projects.some((q) => q.id.startsWith("_")),
       JSON.stringify(listed.data.projects.map((q) => q.id)));
-    p = py(pyCwd, ["--project", "_shared", "--keypath", "preferences.x", "--value", "v"]);
-    check("reserved (python): --project _shared is refused with a pointer to --scope shared",
-      p.code !== 0 && p.err.includes("--scope shared"),
-      JSON.stringify(p));
-    const GET_PY = path.resolve(__dirname, "..", "skill", "scripts", "memstate_get.py");
-    const pl = spawnSync(PY, [GET_PY, "--list-projects"], { cwd: pyCwd, env, encoding: "utf8" });
-    check("reserved (python): --list-projects hides _shared",
-      pl.status === 0 && !JSON.parse(pl.stdout).projects.some((q) => q.id.startsWith("_")),
-      JSON.stringify({ code: pl.status, out: pl.stdout.slice(0, 200), err: pl.stderr }));
+
+    // ---- audit -----------------------------------------------------------------
+    // memstate-mcp audit applies the write rules to the memories that the
+    // store holds. The proxy cannot store a memory that breaks a refusal, so
+    // an import brings them in, as in a store from before the rules.
+    const auditToken = "ghp_" + "a1B2c3D4e5F6".repeat(3);
+    const importMemories = (project, memories) => {
+      const file = path.join(tmp, `${project}.json`);
+      fs.writeFileSync(file, JSON.stringify({
+        format: "memstate-export", format_version: 1, exported_at: 1,
+        projects: [{
+          project_id: project,
+          memories: memories.map((m, i) => ({ version: 1, created_at: 1700000000 + i, ...m })),
+        }],
+      }));
+      execFileSync(DAEMON, ["import", "--db", env.MEMSTATE_DB, file], { env, stdio: "ignore" });
+    };
+    const runCommand = (args, cwd = tmp) => {
+      const out = spawnSync(process.execPath, [PROXY, ...args], { cwd, env, encoding: "utf8" });
+      return { code: out.status, out: out.stdout, err: out.stderr };
+    };
+    importMemories("audited_store", [
+      { keypath: "gotchas", content: "one trap" },
+      { keypath: "Notes.Self-Test", content: "a fact" },
+      { keypath: "config.login", content: `the deploy uses ${auditToken}` },
+      { keypath: "preamble", content: "loose text" },
+      { keypath: "notes.build_list", content: bullets(5) },
+      { keypath: "notes.long_text", content: "word ".repeat(400) },
+      { keypath: "notes.where_to_look", content: "See notes.a, notes.b and decisions.c." },
+      { keypath: "task.summary.2026_11_19", content: bullets(9) },
+      { keypath: "decisions.use_sqlite", content: "One file." },
+    ]);
+    const audited = runCommand(["audit", "--project", "audited_store"]);
+    const report = audited.code === 0 ? JSON.parse(audited.out) : { findings: [] };
+    check("audit: each memory that breaks a rule is a finding, and no other memory is",
+      report.project_id === "audited_store" && report.total_memories === 9 &&
+      JSON.stringify(Object.fromEntries(report.findings.map((f) => [f.keypath, f.rule]).sort())) === JSON.stringify({
+        "Notes.Self-Test": "keypath_format", "config.login": "credential", gotchas: "area_keypath",
+        "notes.build_list": "list_items", "notes.long_text": "size", "notes.where_to_look": "index", preamble: "preamble",
+      }) && report.findings.length === 7 && report.by_rule.size === 1,
+      JSON.stringify(audited).replaceAll(auditToken, "<cut>").slice(0, 900));
+    check("audit: a finding gives the corrected keypath and never the text of the memory",
+      report.findings.find((f) => f.rule === "keypath_format")?.use === "notes.self_test" &&
+      report.findings.find((f) => f.rule === "credential")?.detail.includes("a GitHub token") &&
+      !audited.out.includes(auditToken) && !audited.out.includes("one trap"),
+      audited.out.replaceAll(auditToken, "<cut>").slice(0, 900));
+    const noProject = runCommand(["audit", "--project", "no_such_project"]);
+    check("audit: a project that does not exist is an error",
+      noProject.code === 1 && noProject.err.includes("no_such_project"), JSON.stringify(noProject));
 
     // ---- loose mode -----------------------------------------------------------
     // strict_scope=false lifts the one creation rule for a proxy process and
@@ -1427,16 +1327,12 @@ async function main() {
         f.isError && f.message.includes("no effect"),
         JSON.stringify(f));
     });
-    const pr = spawnSync(PY, [SET_PY, "--keypath", "notes.flag", "--value", "v", "--new-project"], { cwd: repoCwd, env, encoding: "utf8" });
-    check("new_project (python): refused for the git repository's own project",
-      pr.status !== 0 && pr.stderr.includes("no effect"),
-      JSON.stringify({ code: pr.status, err: pr.stderr }));
 
     const after = await call(client, "memstate_get", { list_projects: true });
     const afterIds = after.data.projects.map((p) => p.id);
     check("gate: refused writes created no project",
-      afterIds.includes("gate_dir") && afterIds.includes("fresh_explicit") && afterIds.includes("gate_py") &&
-        !afterIds.includes("regress_tests") && !afterIds.includes("fresh_py") &&
+      afterIds.includes("gate_dir") && afterIds.includes("fresh_explicit") &&
+        !afterIds.includes("regress_tests") &&
         (homeIsRepo || !afterIds.includes(homeId)),
       afterIds.join(","));
 
@@ -1686,21 +1582,6 @@ async function readFromOlderDaemon() {
         !r.isError && refused === 4 && /"gotchas" is an area/.test(r.data.hint ?? ""),
         JSON.stringify({ r, refused }));
     });
-    // The script has the same rule for that daemon.
-    const remPy = path.resolve(__dirname, "..", "skill", "scripts", "memstate_remember.py");
-    // Not spawnSync: the fake daemon is in this process and must answer.
-    const out = await new Promise((resolve) => {
-      const child = spawn(process.platform === "win32" ? "python" : "python3",
-        [remPy, "--project", "older", "--content", "## Gotchas\nloose text\n"], { cwd: home, env });
-      let stdout = "", stderr = "";
-      child.stdout.on("data", (d) => (stdout += d));
-      child.stderr.on("data", (d) => (stderr += d));
-      const timer = setTimeout(() => child.kill(), 15000);
-      child.on("exit", (status) => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
-    });
-    check("older daemon (python): a summary is stored without deny_keypaths, with the area hint",
-      out.status === 0 && refused === 5 && /"gotchas\\" is an area/.test(out.stdout),
-      JSON.stringify({ code: out.status, out: out.stdout, err: out.stderr, refused }));
   } finally {
     fake.close();
     fs.rmSync(home, { recursive: true, force: true });

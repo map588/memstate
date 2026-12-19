@@ -19,8 +19,8 @@ func nameBody(over nameReq) nameReq {
 	return body
 }
 
-// The daemon is the trust boundary for names: the proxy and the scripts
-// enforce their own rules, but any HTTP client reaches the store. A name
+// The daemon is the trust boundary for names: the proxy enforces its own
+// rules, but any HTTP client reaches the store. A name
 // with a line break or markup would later appear in the text that the
 // recall hook puts into a session.
 func TestWriteRefusesUnsafeNames(t *testing.T) {

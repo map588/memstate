@@ -54,12 +54,12 @@ Run the audit. It reads each memory of the project, applies the write
 rules, and writes nothing:
 
 ```bash
-python3 ~/.claude/skills/memstate/scripts/memstate_audit.py             # the cwd project
-python3 ~/.claude/skills/memstate/scripts/memstate_audit.py --project ID
+memstate-mcp audit               # the cwd project
+memstate-mcp audit --project ID
 ```
 
 Each finding has `keypath`, `bytes`, `rule` and `detail`. Without the
-script, call `memstate_get()` and apply the table in step 2 by hand.
+command, call `memstate_get()` and apply the table in step 2 by hand.
 
 The audit sees the form and not the sense. Read each area for the rest
 (`memstate_get` with `keypath="<area>"`; when the result is `truncated`,

@@ -30,7 +30,8 @@ import {
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { loadConfigFile } from "./config.js";
+import { loadConfigFile, resolveDaemonBin } from "./config.js";
+import { AREAS, areaHint, checkKeypathFormat, checkNoSecret, checkNotArea, factHint } from "./rules.js";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { version: VERSION } = require("../package.json") as { version: string };
@@ -190,8 +191,8 @@ function systemDirReason(dir: string): string {
 }
 
 // slugName is the shared id rule: lowercase, runs of other characters
-// become "_", edge underscores trimmed. The Python skill and the Go daemon
-// apply the same rule.
+// become "_", edge underscores trimmed. The Go daemon applies the same
+// rule.
 function slugName(name: string): string {
   const slug = name
     .toLowerCase()
@@ -664,7 +665,7 @@ function countValues(nodes: TreeNode[]): number {
 // it again. The daemon answers with the rows as it stores them. The functions
 // below keep what the model can use and drop what the model sent (source,
 // topics) or cannot use (row ids of reads, epoch times). The REST shapes of
-// the daemon do not change: the CLI, the scripts and the hooks read them.
+// the daemon do not change: the CLI and the hooks read them.
 // Measured 2026-11-17: the tree of one project was 24 KB as indented JSON and
 // 3 KB as an outline.
 
@@ -732,111 +733,6 @@ function slimWrite(out: WriteResult): Row {
   return row;
 }
 
-// A write result carries a hint when the memory will be hard to find. A
-// search finds a short memory with one fact. In a field test of 2026-11-19
-// a list of 13 facts at "gotchas" hid each of its facts, and that short
-// parent memory came before its own child. The hint costs no space in the
-// tool schemas, which are at their size budget.
-const HINT_LIST_ITEMS = 5;
-const HINT_BYTES = 1500;
-const AREAS = ["decisions", "todo", "notes", "gotchas", "questions", "files", "config", "arch"];
-// A memory of at most HINT_INDEX_BYTES that names HINT_INDEX_REFS keypaths
-// is a list of other memories. A longer memory has text of its own.
-const HINT_INDEX_REFS = 3;
-const HINT_INDEX_BYTES = 400;
-const KEYPATH_REF = new RegExp(`\\b(?:${AREAS.join("|")})\\.[a-z0-9_]+`, "g");
-
-// Three checks refuse a write before the daemon sees it (user decisions of
-// 2026-11-19, after a test agent stored each of these with no complaint).
-// The memstate CLI is the way for a person to store what they refuse.
-
-// A keypath is lowercase snake_case segments joined by dots. Reads and
-// deletes take any name, because stores hold names from older clients.
-const KEYPATH_FORMAT = /^[a-z0-9_]+(?:\.[a-z0-9_]+)*$/;
-
-function checkKeypathFormat(keypath: string, field: string): void {
-  if (KEYPATH_FORMAT.test(keypath)) return;
-  const fixed = keypath
-    .toLowerCase()
-    .replace(/[^a-z0-9_.]+/g, "_")
-    .replace(/\.{2,}/g, ".")
-    .replace(/^[._]+|[._]+$/g, "");
-  throw new Error(
-    `${field} "${keypath}" must be lowercase snake_case segments [a-z0-9_] joined by dots` +
-      (KEYPATH_FORMAT.test(fixed) ? `: use "${fixed}".` : ".")
-  );
-}
-
-// A memory at the bare name of an area takes the place of the facts that
-// belong below it, and comes before them in a search.
-function checkNotArea(keypath: string): void {
-  if (AREAS.includes(keypath)) {
-    throw new Error(
-      `"${keypath}" is an area, not a fact, and nothing was written. Use ${keypath}.<topic>, named after the fact.`
-    );
-  }
-}
-
-// SECRET_SHAPES are texts that are a credential with near certainty. A
-// word such as "password" is not in the list: notes about a login flow
-// hold it. The error names the kind and never the text.
-const SECRET_SHAPES: [string, RegExp][] = [
-  ["a private key block", /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
-  ["an API key (sk-...)", /\bsk-[A-Za-z0-9_-]{20,}/],
-  ["a GitHub token", /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})/],
-  ["an AWS access key id", /\bAKIA[0-9A-Z]{16}\b/],
-  ["a Slack token", /\bxox[baprs]-[A-Za-z0-9-]{10,}/],
-  ["a JSON Web Token", /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
-  // The key that memstate v0.14 and v0.15 made for an encrypted memory
-  // directory: msk1_ and 43 base64url characters.
-  ["a memstate repository key", /\bmsk1_[A-Za-z0-9_-]{43}/],
-];
-
-function checkNoSecret(text: string): void {
-  for (const [kind, shape] of SECRET_SHAPES) {
-    if (shape.test(text)) {
-      throw new Error(
-        `The text holds ${kind}, and nothing was written. Memories are not a place for credentials: store where the secret is kept, not the secret.`
-      );
-    }
-  }
-}
-
-// areaHint is the hint for a memory at the name of an area, and for text
-// that had no heading. The proxy refuses a write to an area; the hint is
-// for a daemon from before the refusal of a heading split.
-function areaHint(keypaths: string[]): string | undefined {
-  if (keypaths.some((k) => k === "preamble" || k.endsWith(".preamble"))) {
-    return 'The text before the first heading went to "preamble". Give it a "## <area>" and "### <topic>" heading, or pass keypath.';
-  }
-  const areas = keypaths.filter((k) => AREAS.includes(k));
-  if (areas.length === 0) return undefined;
-  const names = areas.map((k) => `"${k}"`).join(", ");
-  return (
-    `${names} is an area, not a fact. Give each fact its keypath: <area>.<topic>, ` +
-    'or a "### <topic>" heading below the area heading.'
-  );
-}
-
-// factHint is the hint for one memory whose text the proxy knows. A task
-// summary is long by design and gets no hint.
-function factHint(keypath: string, content: string): string | undefined {
-  if (keypath.startsWith("task.")) return undefined;
-  const items = content.split("\n").filter((line) => /^\s*(?:[-*]|\d+\.)\s+/.test(line)).length;
-  if (items >= HINT_LIST_ITEMS) {
-    return `${items} list items in one memory. If a search can ask for one item alone, write one memory for each item.`;
-  }
-  const bytes = Buffer.byteLength(content, "utf8");
-  const refs = new Set(content.match(KEYPATH_REF) ?? []).size;
-  if (refs >= HINT_INDEX_REFS && bytes <= HINT_INDEX_BYTES) {
-    return `This memory names ${refs} other keypaths and holds little else. The keypath tree is the index: a memory that lists other memories comes before them in a search.`;
-  }
-  if (bytes > HINT_BYTES) {
-    return `${bytes} bytes in one memory. A search finds a short memory with one fact: split this one if it holds more than one fact.`;
-  }
-  return undefined;
-}
-
 // withHint adds the hint to a result when there is one.
 function withHint(row: Row, hint: string | undefined): Row {
   return hint ? { ...row, hint } : row;
@@ -870,7 +766,6 @@ function slimMemories(out: Row): Row {
 // full. Above it the daemon answers with a preview per memory, and the model
 // reads the keypaths that it needs. One keypath always reads in full. A read
 // of all "decisions" of one project returned 29 KB before this (2026-11).
-// The skill script memstate_get.py holds the same number.
 const READ_BUDGET = 8000;
 
 // daemonTakesReadBudget goes false when the daemon refuses the field: a
@@ -908,16 +803,6 @@ function isOtherHost(keypath: string): boolean {
 }
 
 // ---------- daemon lifecycle ----------
-
-function resolveDaemonBin(): string {
-  if (process.env.MEMSTATE_BIN && fs.existsSync(process.env.MEMSTATE_BIN)) {
-    return process.env.MEMSTATE_BIN;
-  }
-  const exe = process.platform === "win32" ? ".exe" : "";
-  const sibling = path.resolve(__dirname, "..", "..", "server", "memstated" + exe);
-  if (fs.existsSync(sibling)) return sibling;
-  return "memstated"; // fall through to PATH
-}
 
 type HealthProbe = "ours" | "alien" | "empty";
 
@@ -1891,6 +1776,11 @@ async function run(): Promise<void> {
   if (command === "init") {
     const { main: initMain } = await import("./init.js");
     await initMain();
+    return;
+  }
+  if (command === "audit") {
+    const { main: auditMain } = await import("./audit.js");
+    auditMain(process.argv.slice(3));
     return;
   }
   await main();

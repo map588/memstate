@@ -60,7 +60,7 @@ func newVerbFlags(name string) (*flag.FlagSet, *cliOpts) {
 
 // resolveCLIProject picks the project for a verb: --shared, else --project,
 // else the repository slug of the working directory (the same rule as the
-// proxy and the Python skill).
+// proxy).
 func resolveCLIProject(o cliOpts) (string, error) {
 	if o.shared && o.project != "" {
 		return "", errors.New("use --shared or --project, not both")

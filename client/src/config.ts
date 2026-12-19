@@ -2,10 +2,9 @@
  * The settings file, ~/.memstate/config.env: KEY=VALUE lines with the
  * MEMSTATE_* names everything already reads from the environment.
  *
- * Same rule as the daemon (server/config.go) and the Python scripts
- * (client/skill/scripts/_client.py): a key the environment already sets
- * wins, every other key is exported, so the proxy, the daemon it starts
- * and the scripts see ONE configuration. MEMSTATE_CONFIG names another
+ * Same rule as the daemon (server/config.go): a key the environment
+ * already sets wins, every other key is exported, so the proxy and the
+ * daemon it starts see ONE configuration. MEMSTATE_CONFIG names another
  * file; MEMSTATE_CONFIG=off skips it (tests, smoke runs).
  */
 import * as fs from "fs";
@@ -84,4 +83,18 @@ export function writeConfigValue(file: string, key: string, value: string): void
   const tmp = `${file}.tmp`;
   fs.writeFileSync(tmp, out.join("\n").replace(/\n+$/, "") + "\n");
   fs.renameSync(tmp, file);
+}
+
+/**
+ * resolveDaemonBin gives the path of memstated: MEMSTATE_BIN, else the
+ * build next to this package, else the name for a lookup on PATH.
+ */
+export function resolveDaemonBin(): string {
+  if (process.env.MEMSTATE_BIN && fs.existsSync(process.env.MEMSTATE_BIN)) {
+    return process.env.MEMSTATE_BIN;
+  }
+  const exe = process.platform === "win32" ? ".exe" : "";
+  const sibling = path.resolve(__dirname, "..", "..", "server", "memstated" + exe);
+  if (fs.existsSync(sibling)) return sibling;
+  return "memstated"; // fall through to PATH
 }

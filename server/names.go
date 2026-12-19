@@ -9,9 +9,8 @@ import (
 )
 
 // The daemon is the trust boundary for the names in the store. The proxy
-// and the Python scripts have stricter rules (snake_case, the creation
-// gate), but every HTTP client and every import file reaches the store
-// without them. Names appear later in the text that the recall hook puts
+// has stricter rules (snake_case, the creation gate), but every HTTP client
+// and every import file reaches the store without them. Names appear later in the text that the recall hook puts
 // into a session, so a name with a line break or markup is an injection.
 //
 // The rule is an alphabet, not the snake_case convention: stores hold

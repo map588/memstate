@@ -193,8 +193,8 @@ to `~/.claude/skills/memstate-rectify/`. It tells an agent to bring the
 memories of one project into the current form: it splits a memory that
 holds a list of facts, moves a memory away from the bare name of an
 area, corrects keypaths, and makes each text start with the question.
-`memstate_audit.py` in the memstate skill lists the memories that break
-the write rules, and it writes nothing. Two hooks run on
+`memstate-mcp audit` lists the memories that break the write rules, and
+it writes nothing. Two hooks run on
 UserPromptSubmit:
 
 - `memstate-persist-reminder.sh` points you to `memstate_remember`
@@ -213,7 +213,8 @@ UserPromptSubmit:
   and asks you to restart the daemon. Set `MEMSTATE_NO_RECALL=1` to
   turn the hook off.
 
-The skill scripts need Python 3. The hooks are bash scripts. On Windows,
+`configure-claude-hook.py` registers the hooks and needs Python 3. The
+hooks are bash scripts. On Windows,
 Claude Code runs hooks with Git Bash, so the install script adds the
 hooks only when it finds Git Bash. The persist reminder also needs `jq`
 and does nothing without it.
@@ -345,8 +346,8 @@ for both the explicit-keypath mode and the heading-extract mode. An item
 names the write and carries no content. `prior` is the 40-word preview of
 the version that the write replaced. Search hits carry a `preview` too, and
 the agent reads the keypaths it wants with `memstate_get`. The proxy makes
-these shapes from the daemon's answers (`stored`, `superseded`), which the
-CLI and the skill scripts still print in full.
+these shapes from the daemon's answers (`stored`, `superseded`), which
+`memstate set --json` prints in full.
 
 - `method` is `"explicit"` or `"headings"`.
 - `action` is `"created"`, `"superseded"`, or `"unchanged"`. `"superseded"` means a prior version existed at that keypath. `"unchanged"` means the content is identical to the current version, and no new row is written.
@@ -607,8 +608,8 @@ MEMSTATE_EMBED_MODEL=qwen3-embedding-4b
 MEMSTATE_SEMANTIC_THRESHOLD=0.6
 ```
 
-The daemon, the MCP proxy, the `memstate` CLI, the recall hook and the
-Python scripts all read the file at startup, so there is one place to
+The daemon, the MCP proxy, the `memstate` CLI and the recall hook all
+read the file at startup, so there is one place to
 edit and nothing to pass on the command line. `memstated config` shows
 each setting, its value, where it came from, and whether the running
 daemon matches:
@@ -676,8 +677,7 @@ file does not.
 The default is one shared daemon per database. The first MCP proxy
 starts it detached on `127.0.0.1:8765`, and the daemon writes its
 address to `~/.memstate/daemon.addr`. Every later proxy, the recall
-hook, the `memstate` CLI and the Python scripts find it through that
-file. The daemon outlives the clients. With `MEMSTATE_IDLE_TIMEOUT`, it
+hook and the `memstate` CLI find it through that file. The daemon outlives the clients. With `MEMSTATE_IDLE_TIMEOUT`, it
 exits when nothing has used it for the timeout period:
 
 ```bash
@@ -687,8 +687,7 @@ export MEMSTATE_IDLE_TIMEOUT=30m    # optional
 A proxy that is open when the daemon stops is not left without one. When
 a tool call cannot connect, the proxy finds or starts the daemon again
 with the same rule as at startup, and sends the call one more time. The
-compact hook starts the daemon too. The recall hook and the Python
-scripts do not.
+compact hook starts the daemon too. The recall hook does not.
 
 Two variables change the default:
 
@@ -759,33 +758,6 @@ The recall hook prints stored text into the session. It writes `<` as
 `&lt;` there, so a note cannot end the block that holds it. Read the
 exact text with `memstate_get`.
 
-## Python CLI (for skills, hooks, scripts)
-
-`client/skill/scripts/` contains a Python CLI for each tool. The CLI
-finds a daemon the same way as the MCP proxy: `MEMSTATE_ADDR` first,
-then `~/.memstate/daemon.addr`. The scripts never start a shared
-daemon. When no shared daemon answers, or `MEMSTATE_CHILD=1` is set,
-each invocation starts its own short-lived daemon and stops it on exit.
-
-```bash
-# Explicit keypath
-python3 client/skill/scripts/memstate_remember.py \
-  --project my_app \
-  --keypath task.summary.2026_04_21 \
-  --content "## Auth migration done"
-
-# Or omit --keypath to extract one memory per heading
-python3 client/skill/scripts/memstate_remember.py \
-  --project my_app \
-  --content "$(cat summary.md)"
-
-# Semantic search
-python3 client/skill/scripts/memstate_search.py \
-  --project my_app --mode semantic --query "how do users log in"
-```
-
-See `client/skill/SKILL.md` for the skill usage contract.
-
 ## Browse and edit from the shell (`memstate`)
 
 `make install` links `memstate` to the daemon binary. It reads the SQLite
@@ -817,7 +789,7 @@ shared daemon, reads still work and `search` falls back to FTS. `set`,
 `memstate join SRC DST` moves the memories of project SRC into project DST,
 then deletes each keypath of SRC and SRC itself, so one project remains.
 After that, SRC is a second name for DST on this machine: a session in a
-directory with the name of SRC, the scripts, the hooks and the read verbs
+directory with the name of SRC, the hooks and the read verbs
 of the CLI read and write DST, and `memstate_get(list_projects=true)`
 shows SRC with `joined_into`. This is the case of one project that got
 several names from directories that were renamed or copied. A delete of

@@ -239,7 +239,7 @@ func commonDirName(common, root string) string {
 }
 
 // deriveProject maps a working directory to a project id with the same rule
-// as the TS proxy and the Python skill: the git repository name (the
+// as the TS proxy: the git repository name (the
 // directory name outside a repository), lowercased, with every run of
 // characters outside [a-z0-9] replaced by "_" and edge underscores trimmed.
 func deriveProject(cwd string) string {

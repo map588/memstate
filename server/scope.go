@@ -78,8 +78,8 @@ func isOtherHost(keypath, host string) bool {
 }
 
 // hostSlug names this machine inside sharedProject: the first label of the
-// hostname, slugged like a project id. The TS proxy and the Python skill
-// apply the same rule, so all three agree on the segment.
+// hostname, slugged like a project id. The TS proxy applies the
+// same rule, so the two agree on the segment.
 func hostSlug() string {
 	h, _ := os.Hostname()
 	return slugHost(h)
@@ -93,9 +93,8 @@ func slugHost(hostname string) string {
 // legacyProject maps the name the shared project had before 2026-10-17 to
 // sharedProject on every request, so a proxy from an older release keeps
 // reading and writing the shared scope against this daemon. The mapping
-// exists because `memstated upgrade` replaces only the daemon: the proxy
-// and the skill scripts of that install still send legacySharedProject
-// until the install scripts run again.
+// exists because `memstated upgrade` replaces only the daemon: an old
+// proxy still sends legacySharedProject until the install scripts run again.
 func legacyProject(id string) string {
 	if id == legacySharedProject {
 		return sharedProject

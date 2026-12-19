@@ -10,7 +10,7 @@ import (
 )
 
 // The daemon has no login. Its clients are local programs: the MCP proxy,
-// the Python scripts, the recall hook and the CLI. A web browser on the same
+// the recall hook and the CLI. A web browser on the same
 // machine can also reach the port, and a web page can make the browser send
 // requests there. requestGuard refuses the requests that only a browser
 // sends, so a web page cannot read, write or stop the daemon.
