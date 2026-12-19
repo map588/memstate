@@ -1783,6 +1783,11 @@ async function run(): Promise<void> {
     auditMain(process.argv.slice(3));
     return;
   }
+  if (command === "snapshot") {
+    const { main: snapshotMain } = await import("./snapshot.js");
+    snapshotMain(process.argv.slice(3));
+    return;
+  }
   await main();
 }
 

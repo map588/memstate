@@ -1267,6 +1267,47 @@ async function main() {
     check("audit: a project that does not exist is an error",
       noProject.code === 1 && noProject.err.includes("no_such_project"), JSON.stringify(noProject));
 
+    // ---- snapshot --------------------------------------------------------------
+    // memstate-mcp snapshot writes the current memories to one file for git.
+    const snapRepo = path.join(tmp, "snapped_repo");
+    fs.mkdirSync(path.join(snapRepo, "sub"), { recursive: true });
+    execFileSync("git", ["-C", snapRepo, "init", "-q"], { stdio: "ignore" });
+    const snapFile = path.join(snapRepo, "MEMSTATE.md");
+    const kept = { "decisions.use_sqlite": "One file.", "notes.b": "new text", "todo.ship": "Ship it." };
+    importMemories("snapped_repo", [
+      { keypath: "todo.ship", content: kept["todo.ship"] },
+      { keypath: "notes.b", content: "old text" },
+      { keypath: "notes.b", content: kept["notes.b"], version: 2, category: "note", topics: ["git", "docs"] },
+      { keypath: "notes.gone", content: "deleted text" },
+      { keypath: "notes.gone", content: "", version: 2, tombstone: true },
+      { keypath: "decisions.use_sqlite", content: kept["decisions.use_sqlite"] },
+    ]);
+    let snap = runCommand(["snapshot"], path.join(snapRepo, "sub"));
+    const first = snap.code === 0 ? fs.readFileSync(snapFile, "utf8") : "";
+    check("snapshot: the file at the top of the repository holds each live memory once, sorted, and no old or deleted text",
+      [...first.matchAll(/^## (.*)$/gm)].map((m) => m[1]).join() === Object.keys(kept).join() &&
+      Object.values(kept).every((text) => first.split(text).length === 2) &&
+      first.includes("_2023-11-14 · note · topics: git, docs_") &&
+      !first.includes("old text") && !first.includes("deleted text") && !first.includes("notes.gone"),
+      JSON.stringify(snap) + first);
+    snap = runCommand(["snapshot"], snapRepo);
+    check("snapshot: a second run on the same store gives the same bytes",
+      snap.code === 0 && fs.readFileSync(snapFile, "utf8") === first, JSON.stringify(snap));
+    snap = runCommand(["snapshot", "--project", "audited_store"], snapRepo);
+    check("snapshot: a memory with a credential stops it, the error does not repeat the text, and the file stays",
+      snap.code === 1 && snap.err.includes("config.login: a GitHub token") && !snap.err.includes(auditToken) &&
+      fs.readFileSync(snapFile, "utf8") === first,
+      JSON.stringify(snap).replaceAll(auditToken, "<cut>"));
+    const readme = path.join(snapRepo, "README.md");
+    fs.writeFileSync(readme, "my text\n");
+    snap = runCommand(["snapshot", readme], snapRepo);
+    check("snapshot: a file that is not a snapshot is refused and stays",
+      snap.code === 1 && snap.err.includes("not a memstate snapshot") && fs.readFileSync(readme, "utf8") === "my text\n",
+      JSON.stringify(snap));
+    snap = runCommand(["snapshot", "--project", "_shared", path.join(tmp, "shared.md")], snapRepo);
+    check("snapshot: the shared scope is refused",
+      snap.code === 1 && snap.err.includes("reserved") && !fs.existsSync(path.join(tmp, "shared.md")), JSON.stringify(snap));
+
     // ---- loose mode -----------------------------------------------------------
     // strict_scope=false lifts the one creation rule for a proxy process and
     // nothing else.

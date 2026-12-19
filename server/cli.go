@@ -173,6 +173,9 @@ Flags on every verb:
   --addr H:P     daemon for writes and search (default MEMSTATE_ADDR, daemon.addr)
 
 Daemon lifecycle, export/import, embeddings and upgrades: memstated --help
+Write the memories of a project to one Markdown file for git (MEMSTATE.md):
+memstate-mcp snapshot. List the memories that break the write rules:
+memstate-mcp audit
 `)
 }
 
